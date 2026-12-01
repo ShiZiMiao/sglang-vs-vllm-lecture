@@ -2131,28 +2131,86 @@
 <hr />
 <h2 id="102">10.2 决策树（默认倾向，不是绝对）<a class="headerlink" href="#102" title="Permanent link">&para;</a></h2>
 <p>图 10-1 是一棵可执行的决策树：先排除“跑不了”的硬约束，再比较性能与生态。</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>目标模型是否被两个引擎都支持？
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>├─ 否 → 选支持的那个（长尾模型通常 vLLM 更广）
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>└─ 是
-<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    ├─ 硬件不是 NVIDIA？
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    │   └─ 是 → 优先 vLLM（后端覆盖更广）；再验证目标量化格式
-<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    └─ 否
-<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>        ├─ 是否 DeepSeek 类大规模 MoE（多机、EP、PD）？
-<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>        │   └─ 是 → SGLang 优先（DP attention/EPLB/PD 案例多）
-<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>        └─ 否
-<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>            ├─ 是否需要统一平台（embedding/多模态/几十个模型）？
-<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>            │   └─ 是 → vLLM 优先
-<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>            └─ 否
-<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>                ├─ 前缀共享是否高（多轮/Agent/RAG，且缓存放得下）？
-<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>                │   └─ 是 → SGLang 优先（RadixAttention + 可选缓存感知调度）
-<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>                └─ 否
-<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>                    ├─ 是否强依赖结构化输出？
-<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>                    │   └─ 是 → SGLang 略优（用同一 schema 实测）
-<a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>                    └─ 否
-<a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>                        ├─ 是否小模型/超高 QPS？
-<a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>                        │   ├─ 是 → 重点比较 CPU 开销/overlap
-<a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>                        │   └─ 否 → 两者实测，差距可能不大；看运维与生态
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 630" role="img" aria-labelledby="fig-10-1-title fig-10-1-desc">
+<title id="fig-10-1-title">选型决策树（默认倾向）</title>
+<desc id="fig-10-1-desc">按模型支持、硬件、MoE、统一平台、前缀共享、结构化输出、小模型与 QPS 依次判断，给出默认倾向。</desc>
+<rect x="40" y="50" width="350" height="48" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="215" y="79" text-anchor="middle" font-size="11.5" fill="var(--dg-fg)" font-weight="600"><tspan x="215" dy="0" fill="var(--dg-fg)" font-size="11.5">目标模型两个引擎都支持？</tspan></text>
+<path d="M 390 74 L 448 74" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 448 74 L 441.0 77.0 L 441.0 71.0 Z" fill="var(--dg-line)"/>
+<text x="419" y="66" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">否</text>
+<path d="M 215 98 L 215 116" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 215 116 L 212.0 109.0 L 218.0 109.0 Z" fill="var(--dg-line)"/>
+<text x="205" y="110" fill="var(--dg-muted)" font-size="10.5" text-anchor="end">是</text>
+<rect x="40" y="118" width="350" height="48" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="215" y="147" text-anchor="middle" font-size="11.5" fill="var(--dg-fg)" font-weight="600"><tspan x="215" dy="0" fill="var(--dg-fg)" font-size="11.5">硬件是 NVIDIA？</tspan></text>
+<path d="M 390 142 L 448 142" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 448 142 L 441.0 145.0 L 441.0 139.0 Z" fill="var(--dg-line)"/>
+<text x="419" y="134" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">否</text>
+<path d="M 215 166 L 215 184" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 215 184 L 212.0 177.0 L 218.0 177.0 Z" fill="var(--dg-line)"/>
+<text x="205" y="178" fill="var(--dg-muted)" font-size="10.5" text-anchor="end">是</text>
+<rect x="40" y="186" width="350" height="48" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="215" y="215" text-anchor="middle" font-size="11.5" fill="var(--dg-fg)" font-weight="600"><tspan x="215" dy="0" fill="var(--dg-fg)" font-size="11.5">DeepSeek 类大规模 MoE（多机 / EP / PD）？</tspan></text>
+<path d="M 390 210 L 448 210" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 448 210 L 441.0 213.0 L 441.0 207.0 Z" fill="var(--dg-line)"/>
+<text x="419" y="202" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">是</text>
+<path d="M 215 234 L 215 252" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 215 252 L 212.0 245.0 L 218.0 245.0 Z" fill="var(--dg-line)"/>
+<text x="205" y="246" fill="var(--dg-muted)" font-size="10.5" text-anchor="end">否</text>
+<rect x="40" y="254" width="350" height="48" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="215" y="283" text-anchor="middle" font-size="11.5" fill="var(--dg-fg)" font-weight="600"><tspan x="215" dy="0" fill="var(--dg-fg)" font-size="11.5">需要统一平台（embedding / 多模态 / 几十个模型）？</tspan></text>
+<path d="M 390 278 L 448 278" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 448 278 L 441.0 281.0 L 441.0 275.0 Z" fill="var(--dg-line)"/>
+<text x="419" y="270" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">是</text>
+<path d="M 215 302 L 215 320" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 215 320 L 212.0 313.0 L 218.0 313.0 Z" fill="var(--dg-line)"/>
+<text x="205" y="314" fill="var(--dg-muted)" font-size="10.5" text-anchor="end">否</text>
+<rect x="40" y="322" width="350" height="48" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="215" y="351" text-anchor="middle" font-size="11.5" fill="var(--dg-fg)" font-weight="600"><tspan x="215" dy="0" fill="var(--dg-fg)" font-size="11.5">前缀共享高（多轮 / Agent / RAG，缓存放得下）？</tspan></text>
+<path d="M 390 346 L 448 346" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 448 346 L 441.0 349.0 L 441.0 343.0 Z" fill="var(--dg-line)"/>
+<text x="419" y="338" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">是</text>
+<path d="M 215 370 L 215 388" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 215 388 L 212.0 381.0 L 218.0 381.0 Z" fill="var(--dg-line)"/>
+<text x="205" y="382" fill="var(--dg-muted)" font-size="10.5" text-anchor="end">否</text>
+<rect x="40" y="390" width="350" height="48" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="215" y="419" text-anchor="middle" font-size="11.5" fill="var(--dg-fg)" font-weight="600"><tspan x="215" dy="0" fill="var(--dg-fg)" font-size="11.5">强依赖结构化输出？</tspan></text>
+<path d="M 390 414 L 448 414" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 448 414 L 441.0 417.0 L 441.0 411.0 Z" fill="var(--dg-line)"/>
+<text x="419" y="406" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">是</text>
+<path d="M 215 438 L 215 456" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 215 456 L 212.0 449.0 L 218.0 449.0 Z" fill="var(--dg-line)"/>
+<text x="205" y="450" fill="var(--dg-muted)" font-size="10.5" text-anchor="end">否</text>
+<rect x="40" y="458" width="350" height="48" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="215" y="487" text-anchor="middle" font-size="11.5" fill="var(--dg-fg)" font-weight="600"><tspan x="215" dy="0" fill="var(--dg-fg)" font-size="11.5">小模型 / 超高 QPS？</tspan></text>
+<path d="M 390 482 L 448 482" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 448 482 L 441.0 485.0 L 441.0 479.0 Z" fill="var(--dg-line)"/>
+<text x="419" y="474" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">是</text>
+<rect x="450" y="54" width="340" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="620" y="79" fill="var(--dg-blue)" font-size="11" text-anchor="middle" font-weight="600">选支持的那个（长尾模型通常 vLLM 更广）</text>
+<rect x="450" y="122" width="340" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="620" y="147" fill="var(--dg-blue)" font-size="11" text-anchor="middle" font-weight="600">优先 vLLM；再验证目标量化格式</text>
+<rect x="450" y="190" width="340" height="40" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="620" y="215" fill="var(--dg-green)" font-size="11" text-anchor="middle" font-weight="600">SGLang 优先（DP attention / EPLB / PD）</text>
+<rect x="450" y="258" width="340" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="620" y="283" fill="var(--dg-blue)" font-size="11" text-anchor="middle" font-weight="600">vLLM 优先（统一平台）</text>
+<rect x="450" y="326" width="340" height="40" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="620" y="351" fill="var(--dg-green)" font-size="11" text-anchor="middle" font-weight="600">SGLang 优先（RadixAttention）</text>
+<rect x="450" y="394" width="340" height="40" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="620" y="419" fill="var(--dg-green)" font-size="11" text-anchor="middle" font-weight="600">SGLang 略优（用同一 schema 实测）</text>
+<rect x="450" y="462" width="340" height="40" rx="8" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="620" y="487" fill="var(--dg-amber)" font-size="11" text-anchor="middle" font-weight="600">重点比较 CPU 开销 / overlap</text>
+<path d="M 215 506 L 215 552 L 448 552" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 448 552 L 440.0 555.5 L 440.0 548.5 Z" fill="var(--dg-line)"/>
+<text x="225" y="528" fill="var(--dg-muted)" font-size="10.5" text-anchor="start">否</text>
+<rect x="450" y="530" width="340" height="44" rx="8" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="620" y="549" fill="var(--dg-amber)" font-size="11" text-anchor="middle" font-weight="600">两者实测，差距可能不大；看运维与生态</text>
+<text x="410" y="600" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">默认倾向，不是硬规则；最终以目标模型和真实 workload 的实测为准。</text>
+</svg>
+</figure>
+
 <p><em>图 10-1　选型决策树（默认倾向）</em></p>
 <p>这张树只能帮你缩小范围，最终要用第 8 章的对照实验确认。</p>
 <hr />
@@ -2252,20 +2310,37 @@
 <hr />
 <h2 id="104">10.4 混合部署与路由<a class="headerlink" href="#104" title="Permanent link">&para;</a></h2>
 <p>你不需要“二选一”。常见做法是<strong>按请求特征路由</strong>（图 10-2）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>                 ┌─────────────────────┐
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>   请求 ────────▶│  Gateway / Router   │
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>                 │  - 模型名映射        │
-<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>                 │  - 租户/配额         │
-<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>                 │  - 前缀哈希/会话粘性 │
-<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>                 └──────┬───────┬──────┘
-<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>                        │       │
-<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>         前缀密集/结构化 │       │ 通用/长尾模型
-<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>                        ▼       ▼
-<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>                  ┌─────────┐ ┌─────────┐
-<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>                  │ SGLang  │ │  vLLM   │
-<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a>                  │ 集群    │ │  集群   │
-<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a>                  └─────────┘ └─────────┘
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 340" role="img" aria-labelledby="fig-10-2-title fig-10-2-desc">
+<title id="fig-10-2-title">按请求特征路由的混合部署</title>
+<desc id="fig-10-2-desc">Gateway 按模型名、租户和前缀哈希把请求路由到 SGLang 或 vLLM 集群。</desc>
+<rect x="20" y="80" width="100" height="32" rx="16" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="70" y="102" fill="var(--dg-fg)" font-size="12.5" text-anchor="middle" font-weight="600">请求</text>
+<path d="M 120 96 L 158 96" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 158 96 L 151.0 99.0 L 151.0 93.0 Z" fill="var(--dg-line)"/>
+<rect x="160" y="50" width="500" height="110" rx="10" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="410" y="78" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Gateway / Router</text>
+<text x="180" y="106" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">• 模型名映射</text>
+<text x="180" y="126" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">• 租户 / 配额</text>
+<text x="180" y="146" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">• 前缀哈希 / 会话粘性</text>
+<path d="M 410 160 V 200 H 230 V 228" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 230 208 L 230 228" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 230 228 L 227.0 221.0 L 233.0 221.0 Z" fill="var(--dg-line)"/>
+<path d="M 410 160 V 200 H 590 V 228" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 590 208 L 590 228" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 590 228 L 587.0 221.0 L 593.0 221.0 Z" fill="var(--dg-line)"/>
+<text x="320" y="192" fill="var(--dg-muted)" font-size="11" text-anchor="end">前缀密集 / 结构化</text>
+<text x="500" y="192" fill="var(--dg-muted)" font-size="11" text-anchor="start">通用 / 长尾模型</text>
+<rect x="100" y="230" width="260" height="70" rx="10" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.4"/>
+<text x="230" y="258" fill="var(--dg-green)" font-size="14" text-anchor="middle" font-weight="600">SGLang 集群</text>
+<text x="230" y="280" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">前缀共享 / 结构化输出</text>
+<rect x="460" y="230" width="260" height="70" rx="10" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.4"/>
+<text x="590" y="258" fill="var(--dg-blue)" font-size="14" text-anchor="middle" font-weight="600">vLLM 集群</text>
+<text x="590" y="280" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">通用 / 长尾模型</text>
+<text x="410" y="328" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">网关按模型名、租户、前缀哈希路由；会话粘性可以进一步提升缓存命中。</text>
+</svg>
+</figure>
+
 <p><em>图 10-2　按请求特征路由的混合部署</em></p>
 <p>路由依据：</p>
 <ul>
@@ -2430,7 +2505,7 @@ benchmark 的 workload 和你不同。用自己的数据、长度分布、并发
 <li>学完本讲义，你应该具备“读论文—看源码—做压测—做选型”的完整闭环能力。</li>
 </ul>
 <blockquote>
-<p><strong>用大白话再说一遍</strong>：选引擎像选交通工具：去隔壁买菜（小流量、单模型）骑自行车就行；每天通勤 50 公里（高并发、长上下文）才需要汽车；要运货（大规模 MoE/PD）才考虑卡车。先看路程和货物，再看车。</p>
+<p><strong>本章要点</strong>：选型是多目标优化：先看流量规模、上下文长度、前缀共享、模型/硬件支持、SLO 与运维成本，再用自己的 workload 做对照实验。小型单模型部署优先简单方案；高并发、长上下文或大规模 MoE/PD 再引入更复杂的引擎与并行策略。</p>
 </blockquote>
 <hr />
 <h2 id="_1">思考题<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h2>

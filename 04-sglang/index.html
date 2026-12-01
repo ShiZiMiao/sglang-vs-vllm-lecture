@@ -640,7 +640,7 @@
   <a href="#40-radixattention" class="md-nav__link">
     <span class="md-ellipsis">
       
-        4.0 先用“笔记目录树”类比理解 RadixAttention
+        4.0 RadixAttention 要解决的问题
       
     </span>
   </a>
@@ -1643,7 +1643,7 @@
   <a href="#40-radixattention" class="md-nav__link">
     <span class="md-ellipsis">
       
-        4.0 先用“笔记目录树”类比理解 RadixAttention
+        4.0 RadixAttention 要解决的问题
       
     </span>
   </a>
@@ -2196,64 +2196,84 @@
 <p><strong>本章目标</strong>：理解 SGLang 的两层含义（前端语言 + 运行时）、RadixAttention 的树结构与操作、缓存感知调度，以及它在结构化输出、大规模 MoE、PD 分离上的工程取舍。</p>
 <p><strong>先修知识</strong>：<a href="../01-foundations/">第 1 章</a> 的 KV Cache、<a href="../02-engine-architecture/">第 2 章</a> 的分页思想、<a href="../03-vllm/">第 3 章</a> vLLM 的块级前缀缓存。建议先读第 3 章，才能体会“块级 vs token 级”的差别。</p>
 <p><strong>一句话概括</strong>：SGLang 把 KV Cache 的<strong>前缀索引</strong>组织成一棵“前缀树”（KV 数据本身仍在显存池中），相同前缀的请求共用树上的节点；如果开启缓存感知调度，还可以优先安排前缀命中更长的请求（默认策略是 FCFS）。</p>
-<p><strong>给零基础同学</strong>：不要被“基数树”“引用计数”吓到。本章 4.0 节会用“笔记目录树”类比，把树的匹配、分裂、共享讲清楚。</p>
+<p><strong>给零基础同学</strong>：不要被“基数树”“引用计数”吓到。本章 4.0 节会用前缀树结构图，把匹配、分裂、共享讲清楚。</p>
 <p><strong>版本与来源</strong>：本章的默认值与源码路径按 <strong>SGLang 0.5.23</strong> 核对（2026-11-25）；参数逐项说明见 <a href="https://docs.sglang.io/docs/advanced_features/server_arguments">SGLang Server Arguments</a>。</p>
 </blockquote>
 <hr />
-<h2 id="40-radixattention">4.0 先用“笔记目录树”类比理解 RadixAttention<a class="headerlink" href="#40-radixattention" title="Permanent link">&para;</a></h2>
-<p>RadixAttention 要解决的是前缀复用：把多个请求的 token 前缀组织成基数树，相同前缀共用同一段 KV，减少重复 prefill。想象考场里有一本共享的<strong>笔记目录</strong>，按题目的开头组织（图 4-1）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>请
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>├── 解释什么是
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>│   ├── KV Cache
-<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>│   └── PagedAttention
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>└── 比较
-<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    └── vLLM 与 SGLang
-</code></pre></div>
-<p><em>图 4-1　用笔记目录树类比基数树</em></p>
-<p>“请解释什么是”这段开头被两份笔记共享；“请比较”是另一条分支。RadixAttention 的树也是同样的结构：</p>
-<ul>
-<li>树的根 = 笔记目录的总入口；</li>
-<li>每条边 = 一段 token 序列（不是单个 token），像目录里的一级标题；</li>
-<li>节点 = 这段 token 序列在 KV 池中的索引（从根到节点的路径拼出完整前缀）；</li>
-<li>子节点 = 在这个前缀之后分叉的不同后缀；</li>
-<li>多份卷子可以共享同一条路径上的笔记；</li>
-<li>请求算过的前缀会“登记”到目录里：运行中先登记已算完的部分，结束后补全整条序列，供后续请求复用。</li>
-</ul>
+<h2 id="40-radixattention">4.0 RadixAttention 要解决的问题<a class="headerlink" href="#40-radixattention" title="Permanent link">&para;</a></h2>
+<p>多个请求经常共享相同前缀（system prompt、few-shot 示例、多轮对话历史）。如果每个请求都独立 prefill，会重复计算相同的 K/V。RadixAttention 把这些前缀组织成一棵基数树（radix tree）：</p>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 290" role="img" aria-labelledby="fig-4-1-title fig-4-1-desc">
+<title id="fig-4-1-title">token 前缀的基数树示意</title>
+<desc id="fig-4-1-desc">以「请」为根，两个分支分别是「解释什么是」和「比较」，叶子上是完整的 token 序列。</desc>
+<rect x="40" y="120" width="100" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="90" y="147" fill="var(--dg-green)" font-size="14" text-anchor="middle" font-weight="600">请</text>
+<text x="90" y="108" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">公共前缀</text>
+<rect x="200" y="58" width="150" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="275" y="85" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">解释什么是</text>
+<rect x="200" y="188" width="150" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="275" y="215" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">比较</text>
+<path d="M 140 142 H 170 V 80 H 198" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 178 80 L 198 80" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 198 80 L 191.0 83.0 L 191.0 77.0 Z" fill="var(--dg-line)"/>
+<path d="M 140 142 H 170 V 210 H 198" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 178 210 L 198 210" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 198 210 L 191.0 213.0 L 191.0 207.0 Z" fill="var(--dg-line)"/>
+<rect x="400" y="28" width="150" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="475.0" y="54" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">KV Cache</text>
+<rect x="400" y="88" width="170" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="485.0" y="114" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">PagedAttention</text>
+<rect x="400" y="188" width="190" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="495.0" y="214" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">vLLM 与 SGLang</text>
+<path d="M 350 80 H 375 V 48 H 398" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 383 48 L 398 48" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 48 L 391.0 51.0 L 391.0 45.0 Z" fill="var(--dg-line)"/>
+<path d="M 350 80 H 375 V 108 H 398" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 383 108 L 398 108" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 108 L 391.0 111.0 L 391.0 105.0 Z" fill="var(--dg-line)"/>
+<path d="M 350 210 L 398 208" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 208 L 391.1 211.3 L 390.9 205.3 Z" fill="var(--dg-line)"/>
+<text x="410" y="272" fill="var(--dg-muted)" font-size="12" text-anchor="middle">树上的每条边是一段 token 序列；相同前缀只保留一份 KV，分叉后才各算各的。</text>
+</svg>
+</figure>
+
+<p><em>图 4-1　token 前缀的基数树示意</em></p>
+<p>树的根是空前缀；每条边是一段 token 序列；节点对应这段序列在 KV 池中的索引。从根到某个节点的路径拼出一个完整前缀，多个请求匹配到同一路径时，可以复用路径上的 KV。请求算过的前缀会插入树中：运行中先插入已算完的部分，结束后补全整条序列。</p>
 <table>
 <thead>
 <tr>
-<th>笔记目录</th>
-<th>RadixAttention</th>
+<th>树结构</th>
+<th>含义</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>总入口</td>
-<td>树的 root</td>
+<td>根</td>
+<td>空前缀</td>
 </tr>
 <tr>
-<td>一级标题</td>
-<td>一段 token 前缀（如 system prompt）</td>
+<td>边</td>
+<td>一段 token 序列</td>
 </tr>
 <tr>
-<td>子标题</td>
-<td>分叉后的后缀</td>
+<td>节点</td>
+<td>该段 token 在 KV 池中的索引</td>
 </tr>
 <tr>
-<td>一条完整目录路径</td>
-<td>某个请求的完整 token 序列</td>
+<td>子节点</td>
+<td>前缀之后的分叉后缀</td>
 </tr>
 <tr>
 <td>两条路径共享开头</td>
 <td>两个请求共享 KV</td>
 </tr>
 <tr>
-<td>删除空目录</td>
-<td>驱逐没有引用的叶子节点</td>
+<td>删除叶子</td>
+<td>驱逐没有引用的节点</td>
 </tr>
 </tbody>
 </table>
-<p>这样，多轮对话、Agent 分支、RAG 共享文档，都可以看成“走同一段笔记目录路径”。Radix Cache 会复用路径上的 KV；如果进一步开启缓存感知调度（如 LPM），调度器还会尽量让“路径相同”的请求一起走，减少重复 prefill。</p>
+<p>多轮对话、Agent 分支、RAG 共享文档，都可以表示成共享前缀的路径。Radix Cache 会复用路径上的 KV；开启缓存感知调度（如 LPM）时，调度器会优先安排前缀命中更长的请求，减少重复 prefill。</p>
 <hr />
 <h2 id="41">4.1 定位与历史<a class="headerlink" href="#41" title="Permanent link">&para;</a></h2>
 <p>SGLang 由 LMSYS Org（与 Vicuna、Chatbot Arena 同一社区）发起，核心论文是 2023 年预印、2024 年发表在 NeurIPS 的 <em>SGLang: Efficient Execution of Structured Language Model Programs</em>。</p>
@@ -2272,11 +2292,11 @@
 <h2 id="42">4.2 从程序原语到运行时<a class="headerlink" href="#42" title="Permanent link">&para;</a></h2>
 <h3 id="421">4.2.1 为什么需要前端语言<a class="headerlink" href="#421" title="Permanent link">&para;</a></h3>
 <p>考虑一个常见的 Agent 流程：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>用户问题
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>  → 模型生成“计划”
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>  → 并行尝试 3 个工具调用
-<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>  → 根据结果选择一个分支继续
-<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>  → 生成最终答案，并要求 JSON 格式
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>用户问题
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  → 模型生成“计划”
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  → 并行尝试 3 个工具调用
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  → 根据结果选择一个分支继续
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>  → 生成最终答案，并要求 JSON 格式
 </code></pre></div>
 <p>用朴素的 API 调用写，会有大量重复：</p>
 <ul>
@@ -2317,29 +2337,29 @@
 </tbody>
 </table>
 <p>一个最小例子：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">sglang</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">sgl</span>
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="nd">@sgl</span><span class="o">.</span><span class="n">function</span>
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="k">def</span><span class="w"> </span><span class="nf">answer</span><span class="p">(</span><span class="n">s</span><span class="p">,</span> <span class="n">question</span><span class="p">):</span>
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">system</span><span class="p">(</span><span class="s2">"你是一个严谨的 AI 助教。"</span><span class="p">)</span>
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">user</span><span class="p">(</span><span class="n">question</span><span class="p">)</span>
-<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">assistant</span><span class="p">(</span><span class="n">sgl</span><span class="o">.</span><span class="n">gen</span><span class="p">(</span><span class="s2">"answer"</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">512</span><span class="p">))</span>
-<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>
-<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="n">state</span> <span class="o">=</span> <span class="n">answer</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">question</span><span class="o">=</span><span class="s2">"什么是 KV Cache？"</span><span class="p">)</span>
-<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="nb">print</span><span class="p">(</span><span class="n">state</span><span class="p">[</span><span class="s2">"answer"</span><span class="p">])</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">sglang</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">sgl</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="nd">@sgl</span><span class="o">.</span><span class="n">function</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="k">def</span><span class="w"> </span><span class="nf">answer</span><span class="p">(</span><span class="n">s</span><span class="p">,</span> <span class="n">question</span><span class="p">):</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">system</span><span class="p">(</span><span class="s2">"你是一个严谨的 AI 助教。"</span><span class="p">)</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">user</span><span class="p">(</span><span class="n">question</span><span class="p">)</span>
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">assistant</span><span class="p">(</span><span class="n">sgl</span><span class="o">.</span><span class="n">gen</span><span class="p">(</span><span class="s2">"answer"</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">512</span><span class="p">))</span>
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>
+<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="n">state</span> <span class="o">=</span> <span class="n">answer</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">question</span><span class="o">=</span><span class="s2">"什么是 KV Cache？"</span><span class="p">)</span>
+<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="nb">print</span><span class="p">(</span><span class="n">state</span><span class="p">[</span><span class="s2">"answer"</span><span class="p">])</span>
 </code></pre></div>
 <blockquote>
 <p><strong>版本提示</strong>：<code>@sgl.function</code> 这类前端 API 在 0.4 之后经历过调整，上面两段代码只用于说明“语言层表达结构”的思想，不保证在新版本逐字可运行。生产代码请以当前版本文档为准；多数用户直接用 OpenAI 兼容接口，不接触这层 DSL。</p>
 </blockquote>
 <p>分支例子（概念版）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nd">@sgl</span><span class="o">.</span><span class="n">function</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="k">def</span><span class="w"> </span><span class="nf">multi_path</span><span class="p">(</span><span class="n">s</span><span class="p">,</span> <span class="n">question</span><span class="p">):</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">user</span><span class="p">(</span><span class="n">question</span><span class="p">)</span>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>    <span class="n">forks</span> <span class="o">=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">fork</span><span class="p">([</span><span class="s2">"用数学解释"</span><span class="p">,</span> <span class="s2">"用类比解释"</span><span class="p">,</span> <span class="s2">"用代码解释"</span><span class="p">])</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">forks</span><span class="p">:</span>
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>        <span class="n">f</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">assistant</span><span class="p">(</span><span class="n">sgl</span><span class="o">.</span><span class="n">gen</span><span class="p">(</span><span class="s2">"explanation"</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">256</span><span class="p">))</span>
-<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">assistant</span><span class="p">(</span><span class="s2">"请综合以上三种解释，给出最终答案："</span><span class="p">)</span>
-<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">gen</span><span class="p">(</span><span class="s2">"final"</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">512</span><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nd">@sgl</span><span class="o">.</span><span class="n">function</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="k">def</span><span class="w"> </span><span class="nf">multi_path</span><span class="p">(</span><span class="n">s</span><span class="p">,</span> <span class="n">question</span><span class="p">):</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">user</span><span class="p">(</span><span class="n">question</span><span class="p">)</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>    <span class="n">forks</span> <span class="o">=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">fork</span><span class="p">([</span><span class="s2">"用数学解释"</span><span class="p">,</span> <span class="s2">"用类比解释"</span><span class="p">,</span> <span class="s2">"用代码解释"</span><span class="p">])</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>    <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">forks</span><span class="p">:</span>
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>        <span class="n">f</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">assistant</span><span class="p">(</span><span class="n">sgl</span><span class="o">.</span><span class="n">gen</span><span class="p">(</span><span class="s2">"explanation"</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">256</span><span class="p">))</span>
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">assistant</span><span class="p">(</span><span class="s2">"请综合以上三种解释，给出最终答案："</span><span class="p">)</span>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>    <span class="n">s</span> <span class="o">+=</span> <span class="n">sgl</span><span class="o">.</span><span class="n">gen</span><span class="p">(</span><span class="s2">"final"</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">512</span><span class="p">)</span>
 </code></pre></div>
 <p>在运行时看来，这些 fork 出来的分支共享同一段前缀，因此可以共用 KV Cache；<code>select</code> 可以用约束解码只生成候选 token；<code>gen</code> 的 JSON Schema 可以编译成 FSM。<strong>语言层表达结构，运行时层利用结构</strong>，这是 SGLang 最初的设计哲学。</p>
 <blockquote>
@@ -2361,33 +2381,45 @@
 <h2 id="43-radixattention-kv-cache">4.3 RadixAttention：把 KV Cache 组织成前缀树<a class="headerlink" href="#43-radixattention-kv-cache" title="Permanent link">&para;</a></h2>
 <h3 id="431-radix-tree">4.3.1 基数树（Radix Tree）速览<a class="headerlink" href="#431-radix-tree" title="Permanent link">&para;</a></h3>
 <p>基数树是一种压缩前缀树：每条边可以携带一段 token 序列，而不是单个字符。例如三个 prompt：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>A: "You are a helpful assistant. Q: 什么是 KV Cache?"
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>B: "You are a helpful assistant. Q: 什么是 PagedAttention?"
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>C: "You are a helpful assistant. Q: 什么是 RadixAttention?"
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>A: "You are a helpful assistant. Q: 什么是 KV Cache?"
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>B: "You are a helpful assistant. Q: 什么是 PagedAttention?"
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>C: "You are a helpful assistant. Q: 什么是 RadixAttention?"
 </code></pre></div>
 <p>可以组织成图 4-2 所示的结构：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>                    root
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>                     │
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>     "You are a helpful assistant. Q: 什么是 "
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>                     │
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>              ┌──────┴──────┐
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>              │             │
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>          "KV Cache?"   "PagedAttention?" ...
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>              │
-<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>           [节点 A]
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 300" role="img" aria-labelledby="fig-4-2-title fig-4-2-desc">
+<title id="fig-4-2-title">三个 prompt 共享前缀的基数树</title>
+<desc id="fig-4-2-desc">三个 prompt 都从同一段 system prompt 开始，基数树只保留一份公共前缀的 KV。</desc>
+<rect x="140" y="40" width="540" height="48" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="410" y="70" fill="var(--dg-green)" font-size="13" text-anchor="middle" font-weight="600">You are a helpful assistant. Q: 什么是</text>
+<rect x="100" y="150" width="240" height="44" rx="9" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="220" y="177" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">KV Cache?</text>
+<rect x="480" y="150" width="260" height="44" rx="9" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="610" y="177" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">PagedAttention?</text>
+<path d="M 410 88 V 120 H 220 V 148" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 220 132 L 220 148" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 220 148 L 217.0 141.0 L 223.0 141.0 Z" fill="var(--dg-line)"/>
+<path d="M 410 88 V 120 H 610 V 148" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 610 132 L 610 148" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 610 148 L 607.0 141.0 L 613.0 141.0 Z" fill="var(--dg-line)"/>
+<rect x="155" y="206" width="130" height="28" rx="14" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="220" y="225" fill="var(--dg-violet)" font-size="11" text-anchor="middle" font-weight="600">节点 A（命中）</text>
+<text x="410" y="280" fill="var(--dg-muted)" font-size="12" text-anchor="middle">三个 prompt 的公共前缀只保留一份 KV；只有分叉后的部分各自计算。</text>
+</svg>
+</figure>
+
 <p><em>图 4-2　三个 prompt 共享前缀的基数树</em></p>
 <p>共享的前缀只存一份 KV；不同的后缀各自成节点。节点的边标签是 token 序列，节点上保存这段 token 对应的 KV 索引。SGLang 默认开启 Radix Cache（可用 <code>--disable-radix-cache</code> 关闭）；本节讲的就是它开启时的行为。</p>
 <h3 id="432">4.3.2 树节点存什么<a class="headerlink" href="#432" title="Permanent link">&para;</a></h3>
 <p>SGLang 的 <code>TreeNode</code> 大致包含：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>TreeNode
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>├── key: List[int]              # 这条边上的 token 序列
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>├── value: Optional[Tensor]     # 这段 token 对应的 KV 池索引
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>├── children: Dict[int, Node]   # 按第一个 token 索引子节点
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>├── parent: Node
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>├── lock_ref: int               # 有多少运行中的请求/操作锁定这段 KV（旧版可能叫 ref_counter）
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>├── last_access_time: float     # 用于 LRU 驱逐
-<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>└── hash_value: int             # 可选的哈希，用于快速比较/去重
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>TreeNode
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>├── key: List[int]              # 这条边上的 token 序列
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>├── value: Optional[Tensor]     # 这段 token 对应的 KV 池索引
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>├── children: Dict[int, Node]   # 按第一个 token 索引子节点
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>├── parent: Node
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>├── lock_ref: int               # 有多少运行中的请求/操作锁定这段 KV（旧版可能叫 ref_counter）
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>├── last_access_time: float     # 用于 LRU 驱逐
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>└── hash_value: int             # 可选的哈希，用于快速比较/去重
 </code></pre></div>
 <p>几个关键设计：</p>
 <ul>
@@ -2397,70 +2429,101 @@
 <li><strong>last_access_time</strong> 支持 LRU：越久没被访问的叶子越先被驱逐。</li>
 </ul>
 <blockquote>
-<p><strong>引用计数的共享笔记类比</strong>：树节点像一份共享笔记，<code>lock_ref</code> 是“当前有多少份卷子正在用它”。只要还有卷子在用（&gt;0），就不能把笔记收走；所有卷子都交卷了（=0），才允许清理。这样能保证正在生成的请求不会读到一个被释放的 KV 节点。</p>
+<p><strong>lock_ref 的作用</strong>：<code>lock_ref</code> 记录当前有多少个运行中的请求引用该节点。<code>lock_ref &gt; 0</code> 时节点不能被驱逐；所有引用释放后（<code>lock_ref = 0</code>），节点才进入可驱逐状态。这样能保证正在生成的请求不会读到已释放的 KV。</p>
 </blockquote>
 <h3 id="433-match_prefix">4.3.3 匹配（match_prefix）<a class="headerlink" href="#433-match_prefix" title="Permanent link">&para;</a></h3>
 <p>新请求到来时，调度器用它的 token 序列在树中做最长前缀匹配：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">match_prefix</span><span class="p">(</span><span class="n">root</span><span class="p">,</span> <span class="n">token_ids</span><span class="p">):</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>    <span class="n">node</span> <span class="o">=</span> <span class="n">root</span>
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>    <span class="n">matched</span> <span class="o">=</span> <span class="mi">0</span>
-<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>    <span class="n">kv_indices</span> <span class="o">=</span> <span class="p">[]</span>
-<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>
-<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>    <span class="k">while</span> <span class="n">matched</span> <span class="o">&lt;</span> <span class="nb">len</span><span class="p">(</span><span class="n">token_ids</span><span class="p">):</span>
-<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>        <span class="n">child</span> <span class="o">=</span> <span class="n">node</span><span class="o">.</span><span class="n">children</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">token_ids</span><span class="p">[</span><span class="n">matched</span><span class="p">])</span>
-<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a>        <span class="k">if</span> <span class="n">child</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a>            <span class="k">break</span>
-<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a>
-<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a>        <span class="c1"># 比较 child.key 与 token_ids[matched:]</span>
-<a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a>        <span class="n">common</span> <span class="o">=</span> <span class="n">longest_common_prefix</span><span class="p">(</span><span class="n">child</span><span class="o">.</span><span class="n">key</span><span class="p">,</span> <span class="n">token_ids</span><span class="p">[</span><span class="n">matched</span><span class="p">:])</span>
-<a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a>        <span class="k">if</span> <span class="n">common</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-<a id="__codelineno-7-14" name="__codelineno-7-14" href="#__codelineno-7-14"></a>            <span class="k">break</span>
-<a id="__codelineno-7-15" name="__codelineno-7-15" href="#__codelineno-7-15"></a>
-<a id="__codelineno-7-16" name="__codelineno-7-16" href="#__codelineno-7-16"></a>        <span class="n">kv_indices</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">child</span><span class="o">.</span><span class="n">value</span><span class="p">[:</span><span class="n">common</span><span class="p">])</span>
-<a id="__codelineno-7-17" name="__codelineno-7-17" href="#__codelineno-7-17"></a>        <span class="n">matched</span> <span class="o">+=</span> <span class="n">common</span>
-<a id="__codelineno-7-18" name="__codelineno-7-18" href="#__codelineno-7-18"></a>
-<a id="__codelineno-7-19" name="__codelineno-7-19" href="#__codelineno-7-19"></a>        <span class="k">if</span> <span class="n">common</span> <span class="o">&lt;</span> <span class="nb">len</span><span class="p">(</span><span class="n">child</span><span class="o">.</span><span class="n">key</span><span class="p">):</span>
-<a id="__codelineno-7-20" name="__codelineno-7-20" href="#__codelineno-7-20"></a>            <span class="c1"># 只匹配了节点的一部分：分裂节点，并返回前半段节点</span>
-<a id="__codelineno-7-21" name="__codelineno-7-21" href="#__codelineno-7-21"></a>            <span class="n">node</span> <span class="o">=</span> <span class="n">split_node</span><span class="p">(</span><span class="n">child</span><span class="p">,</span> <span class="n">common</span><span class="p">)</span>
-<a id="__codelineno-7-22" name="__codelineno-7-22" href="#__codelineno-7-22"></a>            <span class="k">break</span>
-<a id="__codelineno-7-23" name="__codelineno-7-23" href="#__codelineno-7-23"></a>
-<a id="__codelineno-7-24" name="__codelineno-7-24" href="#__codelineno-7-24"></a>        <span class="n">node</span> <span class="o">=</span> <span class="n">child</span>
-<a id="__codelineno-7-25" name="__codelineno-7-25" href="#__codelineno-7-25"></a>
-<a id="__codelineno-7-26" name="__codelineno-7-26" href="#__codelineno-7-26"></a>    <span class="k">return</span> <span class="n">kv_indices</span><span class="p">,</span> <span class="n">node</span><span class="p">,</span> <span class="n">matched</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">match_prefix</span><span class="p">(</span><span class="n">root</span><span class="p">,</span> <span class="n">token_ids</span><span class="p">):</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="n">node</span> <span class="o">=</span> <span class="n">root</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="n">matched</span> <span class="o">=</span> <span class="mi">0</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>    <span class="n">kv_indices</span> <span class="o">=</span> <span class="p">[]</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>    <span class="k">while</span> <span class="n">matched</span> <span class="o">&lt;</span> <span class="nb">len</span><span class="p">(</span><span class="n">token_ids</span><span class="p">):</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>        <span class="n">child</span> <span class="o">=</span> <span class="n">node</span><span class="o">.</span><span class="n">children</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">token_ids</span><span class="p">[</span><span class="n">matched</span><span class="p">])</span>
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>        <span class="k">if</span> <span class="n">child</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>            <span class="k">break</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>        <span class="c1"># 比较 child.key 与 token_ids[matched:]</span>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>        <span class="n">common</span> <span class="o">=</span> <span class="n">longest_common_prefix</span><span class="p">(</span><span class="n">child</span><span class="o">.</span><span class="n">key</span><span class="p">,</span> <span class="n">token_ids</span><span class="p">[</span><span class="n">matched</span><span class="p">:])</span>
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>        <span class="k">if</span> <span class="n">common</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>            <span class="k">break</span>
+<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>
+<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>        <span class="n">kv_indices</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">child</span><span class="o">.</span><span class="n">value</span><span class="p">[:</span><span class="n">common</span><span class="p">])</span>
+<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>        <span class="n">matched</span> <span class="o">+=</span> <span class="n">common</span>
+<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>
+<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>        <span class="k">if</span> <span class="n">common</span> <span class="o">&lt;</span> <span class="nb">len</span><span class="p">(</span><span class="n">child</span><span class="o">.</span><span class="n">key</span><span class="p">):</span>
+<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>            <span class="c1"># 只匹配了节点的一部分：分裂节点，并返回前半段节点</span>
+<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>            <span class="n">node</span> <span class="o">=</span> <span class="n">split_node</span><span class="p">(</span><span class="n">child</span><span class="p">,</span> <span class="n">common</span><span class="p">)</span>
+<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a>            <span class="k">break</span>
+<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a>
+<a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a>        <span class="n">node</span> <span class="o">=</span> <span class="n">child</span>
+<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a>
+<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>    <span class="k">return</span> <span class="n">kv_indices</span><span class="p">,</span> <span class="n">node</span><span class="p">,</span> <span class="n">matched</span>
 </code></pre></div>
 <p>关键点是<strong>节点分裂</strong>（图 4-3）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>匹配前:
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>  [ "ABCDEFG" ]  (一个节点)
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>       │
-<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>     children
-<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>
-<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>请求前缀: "ABCD"
-<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>匹配后:
-<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>  [ "ABCD" ]  (原节点被分裂)
-<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>       │
-<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>  [ "EFG" ]   (新节点，继承原 value 的后半段)
-<a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>       │
-<a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a>     children
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 250" role="img" aria-labelledby="fig-4-3-title fig-4-3-desc">
+<title id="fig-4-3-title">match_prefix 命中节点内部时的分裂</title>
+<desc id="fig-4-3-desc">请求前缀只匹配节点的一部分时，节点被拆成「命中前缀」和「剩余后缀」。</desc>
+<text x="40" y="26" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">匹配前</text>
+<rect x="50" y="60" width="200" height="44" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="150" y="87" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">ABCDEFG</text>
+<text x="150" y="126" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">一个节点（value = ABCDEFG）</text>
+<path d="M 260 110 L 428 110" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 428 110 L 420.0 113.5 L 420.0 106.5 Z" fill="var(--dg-line)"/>
+<text x="335" y="100" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">请求前缀 ABCD</text>
+<text x="430" y="26" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">匹配后</text>
+<rect x="430" y="60" width="200" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="530" y="87" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">ABCD</text>
+<text x="530" y="126" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">命中前缀</text>
+<rect x="430" y="160" width="200" height="44" rx="9" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="530" y="187" fill="var(--dg-amber)" font-size="13.5" text-anchor="middle" font-weight="600">EFG</text>
+<text x="530" y="226" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">原 value 的后半段</text>
+<path d="M 530 104 L 530 158" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 530 158 L 527.0 151.0 L 533.0 151.0 Z" fill="var(--dg-line)"/>
+<text x="548" y="152" fill="var(--dg-muted)" font-size="11" text-anchor="start">分裂</text>
+<text x="410" y="246" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">KV 仍然有效，不需要重算；只是树节点从一段变成了两段。</text>
+</svg>
+</figure>
+
 <p><em>图 4-3　match_prefix 命中节点内部时的分裂</em></p>
 <p>分裂只影响元数据，不复制 KV 数据：原节点的 <code>value</code> 按长度切开，前半段留在父节点，后半段给子节点。这样，任意 token 级前缀都能被精确匹配，而不像块级缓存那样必须按块大小对齐（示例 16 token，vLLM 0.34.0 默认 64；前提是 <code>page_size=1</code>，把 page size 调大后匹配粒度会变粗）。</p>
 <p><strong>手把手例子：一次“半路分叉”</strong></p>
 <p>假设树里已经有一条完整路径：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>root
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a> └── "You are a helpful assistant. Q: 什么是 KV Cache?"
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>root
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a> └── "You are a helpful assistant. Q: 什么是 KV Cache?"
 </code></pre></div>
 <p>现在来了一个新请求：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>"You are a helpful assistant. Q: 什么是 KV 的缓存?"
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>"You are a helpful assistant. Q: 什么是 KV 的缓存?"
 </code></pre></div>
 <p>它和原路径共享到 <code>... 什么是 KV</code>，但后面不同。匹配时会在 <code>KV Cache?</code> 这个节点内部停下，于是分裂（图 4-4）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>分裂前:
-<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>  [ "You are ... 什么是 KV Cache?" ]
-<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>
-<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>分裂后:
-<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>  [ "You are ... 什么是 KV" ]          ← 共享部分
-<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a>        ├── [ " Cache?" ]              ← 原请求的后半段
-<a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a>        └── [ " 的缓存?" ]             ← 新请求的后缀
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 340" role="img" aria-labelledby="fig-4-4-title fig-4-4-desc">
+<title id="fig-4-4-title">一次「半路分叉」的匹配过程</title>
+<desc id="fig-4-4-desc">两个请求共享到「什么是 KV」为止的前缀，之后分别走「 Cache?」和「 的缓存?」。</desc>
+<text x="40" y="26" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">分裂前</text>
+<rect x="40" y="56" width="480" height="44" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="280" y="83" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">You are ... 什么是 KV Cache?</text>
+<text x="40" y="140" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">分裂后</text>
+<rect x="40" y="170" width="320" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="200" y="197" fill="var(--dg-green)" font-size="12.5" text-anchor="middle" font-weight="600">You are ... 什么是 KV</text>
+<text x="200" y="232" fill="var(--dg-muted)" font-size="11" text-anchor="middle">共享前缀</text>
+<rect x="420" y="150" width="180" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="510" y="176" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600"> Cache?</text>
+<rect x="420" y="230" width="180" height="40" rx="8" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="510" y="256" fill="var(--dg-amber)" font-size="12.5" text-anchor="middle" font-weight="600"> 的缓存?</text>
+<path d="M 360 192 H 390 V 170 H 418" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 170 L 418 170" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 418 170 L 411.0 173.0 L 411.0 167.0 Z" fill="var(--dg-line)"/>
+<path d="M 360 192 H 390 V 250 H 418" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 250 L 418 250" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 418 250 L 411.0 253.0 L 411.0 247.0 Z" fill="var(--dg-line)"/>
+<text x="612" y="174" fill="var(--dg-muted)" font-size="11" text-anchor="start">原请求后缀</text>
+<text x="612" y="254" fill="var(--dg-muted)" font-size="11" text-anchor="start">新请求后缀</text>
+<text x="410" y="314" fill="var(--dg-muted)" font-size="12" text-anchor="middle">两条请求在「什么是 KV」之后分叉，各自只计算分叉后的 KV。</text>
+</svg>
+</figure>
+
 <p><em>图 4-4　一次“半路分叉”的匹配过程</em></p>
 <p>原节点的 KV 索引按长度切开，前半段留在父节点，后半段给 <code>" Cache?"</code> 子节点；新请求只需要为 <code>" 的缓存?"</code> 计算新的 KV。<strong>共享的 <code>... 什么是 KV</code> 一个 token 都不用重算</strong>。</p>
 <h3 id="434-insert">4.3.4 插入（insert）<a class="headerlink" href="#434-insert" title="Permanent link">&para;</a></h3>
@@ -2487,16 +2550,16 @@
 <li>可能递归地让父节点变成新的叶子。</li>
 </ul>
 <p>伪代码：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">evict</span><span class="p">(</span><span class="n">need_tokens</span><span class="p">):</span>
-<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>    <span class="n">freed</span> <span class="o">=</span> <span class="mi">0</span>
-<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>    <span class="k">while</span> <span class="n">freed</span> <span class="o">&lt;</span> <span class="n">need_tokens</span><span class="p">:</span>
-<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a>        <span class="n">leaf</span> <span class="o">=</span> <span class="n">find_lru_leaf</span><span class="p">(</span><span class="n">exclude_ref_count_positive</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>        <span class="k">if</span> <span class="n">leaf</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>            <span class="k">raise</span> <span class="n">OutOfMemory</span>
-<a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a>        <span class="n">freed</span> <span class="o">+=</span> <span class="nb">len</span><span class="p">(</span><span class="n">leaf</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>
-<a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a>        <span class="n">free_kv_indices</span><span class="p">(</span><span class="n">leaf</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>
-<a id="__codelineno-12-9" name="__codelineno-12-9" href="#__codelineno-12-9"></a>        <span class="n">remove_from_parent</span><span class="p">(</span><span class="n">leaf</span><span class="p">)</span>
-<a id="__codelineno-12-10" name="__codelineno-12-10" href="#__codelineno-12-10"></a>    <span class="k">return</span> <span class="n">freed</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">evict</span><span class="p">(</span><span class="n">need_tokens</span><span class="p">):</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>    <span class="n">freed</span> <span class="o">=</span> <span class="mi">0</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>    <span class="k">while</span> <span class="n">freed</span> <span class="o">&lt;</span> <span class="n">need_tokens</span><span class="p">:</span>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>        <span class="n">leaf</span> <span class="o">=</span> <span class="n">find_lru_leaf</span><span class="p">(</span><span class="n">exclude_ref_count_positive</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>        <span class="k">if</span> <span class="n">leaf</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>            <span class="k">raise</span> <span class="n">OutOfMemory</span>
+<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>        <span class="n">freed</span> <span class="o">+=</span> <span class="nb">len</span><span class="p">(</span><span class="n">leaf</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>
+<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>        <span class="n">free_kv_indices</span><span class="p">(</span><span class="n">leaf</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>
+<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>        <span class="n">remove_from_parent</span><span class="p">(</span><span class="n">leaf</span><span class="p">)</span>
+<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>    <span class="k">return</span> <span class="n">freed</span>
 </code></pre></div>
 <p>这与操作系统的页缓存淘汰非常相似：<strong>LRU + 引用计数 + 只回收叶子</strong>。</p>
 <blockquote>
@@ -2504,9 +2567,9 @@
 </blockquote>
 <h3 id="436-radixattention">4.3.6 RadixAttention 的收益从哪里来<a class="headerlink" href="#436-radixattention" title="Permanent link">&para;</a></h3>
 <p>考虑一个多轮对话：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>第 1 轮: [system 2000 tokens][user Q1][assistant A1]
-<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>第 2 轮: [system 2000 tokens][user Q1][assistant A1][user Q2][assistant A2]
-<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>第 3 轮: [system 2000 tokens][user Q1][assistant A1][user Q2][assistant A2][user Q3]...
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>第 1 轮: [system 2000 tokens][user Q1][assistant A1]
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>第 2 轮: [system 2000 tokens][user Q1][assistant A1][user Q2][assistant A2]
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>第 3 轮: [system 2000 tokens][user Q1][assistant A1][user Q2][assistant A2][user Q3]...
 </code></pre></div>
 <p>没有前缀缓存时，每一轮都要重新 prefill 全部历史；有 RadixAttention 时，第 2 轮只需 prefill 新增的 <code>[user Q2]</code>，第 3 轮只需 prefill <code>[user Q3]</code>。随轮数增加，节省的 prefill 计算量非常可观。</p>
 <p>类似地：</p>
@@ -2558,7 +2621,7 @@
 </table>
 <p>如果按 FCFS 先跑 B，再跑 A、C，那么 A 和 C 的高命中前缀可能在等待期间被其他请求驱逐；如果先跑 A 和 C，它们只需 prefill 500 和 100 个 token，整体吞吐更高。</p>
 <blockquote>
-<p><strong>排卷类比</strong>：考场门口堆着很多卷子，如果按到达顺序随便发，可能同一段开头要反复做很多遍笔记。LPM 相当于“先把开头相同的卷子集中起来一起发”，一次覆盖更多份，效率高。但如果有几类卷子一直大量到达，开头冷门的卷子可能一直排不上——这就是 LPM 的公平性问题。</p>
+<p><strong>LPM 的收益与风险</strong>：优先调度前缀命中更长的请求，可以把相同前缀的 prefill 集中复用，提高吞吐；但如果高命中的长请求持续到达，低命中的短请求可能长期得不到调度（饥饿），需要用 aging、配额或预留槽位缓解。</p>
 </blockquote>
 <p><strong>最长前缀匹配（Longest Prefix Match, LPM）</strong> 的策略就是：优先调度“已匹配前缀最长”的请求，最大化 KV 复用、减少重复计算。</p>
 <h3 id="442-sglang">4.4.2 SGLang 的调度策略<a class="headerlink" href="#442-sglang" title="Permanent link">&para;</a></h3>
@@ -2640,11 +2703,36 @@
 <p>模型越小、batch 越小、QPS 越高，GPU 计算越快，CPU 越容易成为瓶颈。此时 GPU 会周期性“等 CPU”，利用率出现锯齿。</p>
 <h3 id="452">4.5.2 重叠调度的思路<a class="headerlink" href="#452" title="Permanent link">&para;</a></h3>
 <p>SGLang 的 <strong>overlap scheduler</strong>（零开销批调度）把第 <span class="arithmatex">\(i\)</span> 步的 CPU 侧工作与第 <span class="arithmatex">\(i-1\)</span> 步的 GPU 计算重叠（图 4-5）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>时间 →
-<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>GPU:   [ forward batch i-1 ]  [ forward batch i ]  [ forward batch i+1 ]
-<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>CPU:        [ schedule i ]        [ schedule i+1 ]      [ schedule i+2 ]
-<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a>             [ process i-1 ]       [ process i ]
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 240" role="img" aria-labelledby="fig-4-5-title fig-4-5-desc">
+<title id="fig-4-5-title">overlap scheduler 的 CPU/GPU 重叠</title>
+<desc id="fig-4-5-desc">GPU 执行 forward batch i-1 时，CPU 已经在调度 batch i，并处理 batch i-1 的输出。</desc>
+<path d="M 60 34 L 780 34" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 780 34 L 773.0 37.0 L 773.0 31.0 Z" fill="var(--dg-line)"/>
+<text x="30" y="39" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">时间 →</text>
+<text x="95" y="84" fill="var(--dg-fg)" font-size="12.5" text-anchor="end" font-weight="600">GPU 执行</text>
+<text x="95" y="140" fill="var(--dg-fg)" font-size="12.5" text-anchor="end" font-weight="600">CPU 调度</text>
+<text x="95" y="190" fill="var(--dg-fg)" font-size="12.5" text-anchor="end" font-weight="600">CPU 后处理</text>
+<rect x="110" y="62" width="190" height="40" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="205" y="87" fill="var(--dg-green)" font-size="12" text-anchor="middle" font-weight="600">forward i-1</text>
+<rect x="330" y="62" width="190" height="40" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="425" y="87" fill="var(--dg-green)" font-size="12" text-anchor="middle" font-weight="600">forward i</text>
+<rect x="550" y="62" width="190" height="40" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="645" y="87" fill="var(--dg-green)" font-size="12" text-anchor="middle" font-weight="600">forward i+1</text>
+<rect x="150" y="120" width="120" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="210" y="143" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle" font-weight="600">schedule i</text>
+<rect x="370" y="120" width="120" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="430" y="143" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle" font-weight="600">schedule i+1</text>
+<rect x="590" y="120" width="120" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="650" y="143" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle" font-weight="600">schedule i+2</text>
+<rect x="310" y="170" width="120" height="36" rx="7" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="370" y="193" fill="var(--dg-amber)" font-size="11.5" text-anchor="middle" font-weight="600">process i-1</text>
+<rect x="530" y="170" width="120" height="36" rx="7" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="590" y="193" fill="var(--dg-amber)" font-size="11.5" text-anchor="middle" font-weight="600">process i</text>
+<text x="410" y="228" fill="var(--dg-muted)" font-size="12" text-anchor="middle">GPU 计算与 CPU 调度、后处理重叠，减少 GPU 空转；代价是实现更复杂。</text>
+</svg>
+</figure>
+
 <p><em>图 4-5　overlap scheduler 的 CPU/GPU 重叠</em></p>
 <p>这样，只要 CPU 工作时间不超过 GPU 前向时间，调度开销就被“藏”起来了，GPU 不再空等。</p>
 <p>实现上需要：</p>
@@ -2685,7 +2773,7 @@
 <li>生成一个 token 后，FSM 迁移到下一个状态。</li>
 </ul>
 <p><strong>一个 JSON 的 FSM 例子</strong>。假设要求输出：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="p">{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Alice"</span><span class="p">,</span><span class="w"> </span><span class="nt">"age"</span><span class="p">:</span><span class="w"> </span><span class="mi">30</span><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="p">{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Alice"</span><span class="p">,</span><span class="w"> </span><span class="nt">"age"</span><span class="p">:</span><span class="w"> </span><span class="mi">30</span><span class="p">}</span>
 </code></pre></div>
 <p>FSM 可以粗略表示成：</p>
 <table>
@@ -2750,40 +2838,40 @@
 <li><strong>压缩 FSM</strong>：把大量“只有一个合法转移”的连续状态压缩成一个，减少状态数与查表开销；</li>
 <li><strong>Jump-forward decoding</strong>：如果当前状态后面有一段<strong>确定的 token 序列</strong>（例如 JSON 的 <code>{"name": "</code>），就一次性把这些 token 直接填入，不必逐步采样。</li>
 </ol>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>普通约束解码:
-<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>  step 1: 采样 '{'
-<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>  step 2: 采样 '"'
-<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a>  step 3: 采样 'name'
-<a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>  step 4: 采样 '"'
-<a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>  step 5: 采样 ':'
-<a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a>  ...
-<a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a>
-<a id="__codelineno-16-9" name="__codelineno-16-9" href="#__codelineno-16-9"></a>Jump-forward:
-<a id="__codelineno-16-10" name="__codelineno-16-10" href="#__codelineno-16-10"></a>  当前 FSM 确定接下来必然是 '{"name": "'
-<a id="__codelineno-16-11" name="__codelineno-16-11" href="#__codelineno-16-11"></a>  → 一次性填入这几个 token（具体数量取决于 tokenizer）
-<a id="__codelineno-16-12" name="__codelineno-16-12" href="#__codelineno-16-12"></a>  → 直接从值的部分开始采样
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>普通约束解码:
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>  step 1: 采样 '{'
+<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>  step 2: 采样 '"'
+<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>  step 3: 采样 'name'
+<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>  step 4: 采样 '"'
+<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a>  step 5: 采样 ':'
+<a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a>  ...
+<a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a>
+<a id="__codelineno-11-9" name="__codelineno-11-9" href="#__codelineno-11-9"></a>Jump-forward:
+<a id="__codelineno-11-10" name="__codelineno-11-10" href="#__codelineno-11-10"></a>  当前 FSM 确定接下来必然是 '{"name": "'
+<a id="__codelineno-11-11" name="__codelineno-11-11" href="#__codelineno-11-11"></a>  → 一次性填入这几个 token（具体数量取决于 tokenizer）
+<a id="__codelineno-11-12" name="__codelineno-11-12" href="#__codelineno-11-12"></a>  → 直接从值的部分开始采样
 </code></pre></div>
 <p>此外，SGLang 会把语法编译与前一步的 GPU 计算重叠，避免“收到请求才开始编译语法”的延迟。</p>
 <h3 id="463">4.6.3 使用方式<a class="headerlink" href="#463" title="Permanent link">&para;</a></h3>
 <p>OpenAI 兼容接口：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="n">response</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">chat</span><span class="o">.</span><span class="n">completions</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
-<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>    <span class="n">model</span><span class="o">=</span><span class="s2">"Qwen/Qwen2.5-7B-Instruct"</span><span class="p">,</span>
-<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>    <span class="n">messages</span><span class="o">=</span><span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"生成一个用户信息"</span><span class="p">}],</span>
-<a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a>    <span class="n">response_format</span><span class="o">=</span><span class="p">{</span>
-<a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a>        <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"json_schema"</span><span class="p">,</span>
-<a id="__codelineno-17-6" name="__codelineno-17-6" href="#__codelineno-17-6"></a>        <span class="s2">"json_schema"</span><span class="p">:</span> <span class="p">{</span>
-<a id="__codelineno-17-7" name="__codelineno-17-7" href="#__codelineno-17-7"></a>            <span class="s2">"name"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span>
-<a id="__codelineno-17-8" name="__codelineno-17-8" href="#__codelineno-17-8"></a>            <span class="s2">"schema"</span><span class="p">:</span> <span class="p">{</span>
-<a id="__codelineno-17-9" name="__codelineno-17-9" href="#__codelineno-17-9"></a>                <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"object"</span><span class="p">,</span>
-<a id="__codelineno-17-10" name="__codelineno-17-10" href="#__codelineno-17-10"></a>                <span class="s2">"properties"</span><span class="p">:</span> <span class="p">{</span>
-<a id="__codelineno-17-11" name="__codelineno-17-11" href="#__codelineno-17-11"></a>                    <span class="s2">"name"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"string"</span><span class="p">},</span>
-<a id="__codelineno-17-12" name="__codelineno-17-12" href="#__codelineno-17-12"></a>                    <span class="s2">"age"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"integer"</span><span class="p">}</span>
-<a id="__codelineno-17-13" name="__codelineno-17-13" href="#__codelineno-17-13"></a>                <span class="p">},</span>
-<a id="__codelineno-17-14" name="__codelineno-17-14" href="#__codelineno-17-14"></a>                <span class="s2">"required"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"name"</span><span class="p">,</span> <span class="s2">"age"</span><span class="p">]</span>
-<a id="__codelineno-17-15" name="__codelineno-17-15" href="#__codelineno-17-15"></a>            <span class="p">}</span>
-<a id="__codelineno-17-16" name="__codelineno-17-16" href="#__codelineno-17-16"></a>        <span class="p">}</span>
-<a id="__codelineno-17-17" name="__codelineno-17-17" href="#__codelineno-17-17"></a>    <span class="p">}</span>
-<a id="__codelineno-17-18" name="__codelineno-17-18" href="#__codelineno-17-18"></a><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="n">response</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">chat</span><span class="o">.</span><span class="n">completions</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>    <span class="n">model</span><span class="o">=</span><span class="s2">"Qwen/Qwen2.5-7B-Instruct"</span><span class="p">,</span>
+<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>    <span class="n">messages</span><span class="o">=</span><span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"生成一个用户信息"</span><span class="p">}],</span>
+<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a>    <span class="n">response_format</span><span class="o">=</span><span class="p">{</span>
+<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>        <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"json_schema"</span><span class="p">,</span>
+<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>        <span class="s2">"json_schema"</span><span class="p">:</span> <span class="p">{</span>
+<a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a>            <span class="s2">"name"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span>
+<a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a>            <span class="s2">"schema"</span><span class="p">:</span> <span class="p">{</span>
+<a id="__codelineno-12-9" name="__codelineno-12-9" href="#__codelineno-12-9"></a>                <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"object"</span><span class="p">,</span>
+<a id="__codelineno-12-10" name="__codelineno-12-10" href="#__codelineno-12-10"></a>                <span class="s2">"properties"</span><span class="p">:</span> <span class="p">{</span>
+<a id="__codelineno-12-11" name="__codelineno-12-11" href="#__codelineno-12-11"></a>                    <span class="s2">"name"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"string"</span><span class="p">},</span>
+<a id="__codelineno-12-12" name="__codelineno-12-12" href="#__codelineno-12-12"></a>                    <span class="s2">"age"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"integer"</span><span class="p">}</span>
+<a id="__codelineno-12-13" name="__codelineno-12-13" href="#__codelineno-12-13"></a>                <span class="p">},</span>
+<a id="__codelineno-12-14" name="__codelineno-12-14" href="#__codelineno-12-14"></a>                <span class="s2">"required"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"name"</span><span class="p">,</span> <span class="s2">"age"</span><span class="p">]</span>
+<a id="__codelineno-12-15" name="__codelineno-12-15" href="#__codelineno-12-15"></a>            <span class="p">}</span>
+<a id="__codelineno-12-16" name="__codelineno-12-16" href="#__codelineno-12-16"></a>        <span class="p">}</span>
+<a id="__codelineno-12-17" name="__codelineno-12-17" href="#__codelineno-12-17"></a>    <span class="p">}</span>
+<a id="__codelineno-12-18" name="__codelineno-12-18" href="#__codelineno-12-18"></a><span class="p">)</span>
 </code></pre></div>
 <p>原生接口还支持 <code>regex</code>、<code>ebnf</code> 等更强约束。对于“必须输出合法 JSON/DSL”的场景，约束解码不仅提升成功率，还能减少无效 token 的生成，间接提升吞吐。</p>
 <hr />
@@ -2799,12 +2887,12 @@
 <li>避免 TP 下每张卡都复制完整的 KV/注意力计算。</li>
 </ul>
 <p>配置通常是：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="w">  </span>--model-path<span class="w"> </span>deepseek-ai/DeepSeek-V3<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="w">  </span>--enable-dp-attention<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a><span class="w">  </span>--dp-size<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a><span class="w">  </span>--ep-size<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a><span class="w">  </span>...
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>--model-path<span class="w"> </span>deepseek-ai/DeepSeek-V3<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">  </span>--enable-dp-attention<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="w">  </span>--dp-size<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="w">  </span>--ep-size<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="w">  </span>...
 </code></pre></div>
 <p>DP attention 能显著提升大批量 decode 的吞吐，但要求模型结构、backend 和并行配置匹配；不是所有模型都适用。</p>
 <h3 id="473-eplb">4.7.3 专家并行与 EPLB<a class="headerlink" href="#473-eplb" title="Permanent link">&para;</a></h3>
@@ -2812,24 +2900,45 @@
 <p><strong>EPLB（Expert Parallel Load Balancer）</strong> 会统计专家负载，动态调整专家到 GPU 的映射，把热门专家复制/迁移到更多卡上，缓解长尾。SGLang 提供 <code>--enable-eplb</code> 及相关算法选项，是 DeepSeek 大规模部署的关键能力之一。</p>
 <h3 id="474-pd">4.7.4 PD 分离<a class="headerlink" href="#474-pd" title="Permanent link">&para;</a></h3>
 <p>SGLang 支持把 prefill 和 decode 部署到不同实例（图 4-6）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>┌─────────────┐      KV 传输       ┌─────────────┐
-<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>│ Prefill 实例 │ ─────────────────▶ │ Decode 实例  │
-<a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>│ 计算 prompt  │  RDMA/NVLink       │ 逐 token 生成 │
-<a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a>└─────────────┘                    └─────────────┘
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 240" role="img" aria-labelledby="fig-4-6-title fig-4-6-desc">
+<title id="fig-4-6-title">PD 分离的部署形态</title>
+<desc id="fig-4-6-desc">Prefill 实例计算 prompt 的 KV，通过 RDMA/NVLink 传给 Decode 实例逐 token 生成。</desc>
+<text x="18" y="122" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">请求</text>
+<path d="M 18 130 L 58 130" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 58 130 L 51.0 133.0 L 51.0 127.0 Z" fill="var(--dg-line)"/>
+<rect x="60" y="70" width="270" height="120" rx="12" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.5"/>
+<text x="195" y="104" fill="var(--dg-amber)" font-size="15" text-anchor="middle" font-weight="600">Prefill 实例</text>
+<text x="195" y="130" fill="var(--dg-fg)" font-size="12" text-anchor="middle">计算 prompt 的 KV</text>
+<text x="195" y="154" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">算力密集 · 决定 TTFT</text>
+<rect x="490" y="70" width="270" height="120" rx="12" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.5"/>
+<text x="625" y="104" fill="var(--dg-green)" font-size="15" text-anchor="middle" font-weight="600">Decode 实例</text>
+<text x="625" y="130" fill="var(--dg-fg)" font-size="12" text-anchor="middle">逐 token 生成</text>
+<text x="625" y="154" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">带宽密集 · 决定 TPOT</text>
+<path d="M 330 130 L 488 130" fill="none" stroke="var(--dg-blue)" stroke-width="2.5"/>
+<path d="M 488 130 L 479.0 134.0 L 479.0 126.0 Z" fill="var(--dg-blue)"/>
+<text x="409" y="118" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">KV 传输</text>
+<text x="409" y="150" fill="var(--dg-muted)" font-size="11" text-anchor="middle">RDMA / NVLink</text>
+<path d="M 760 130 L 800 130" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 800 130 L 793.0 133.0 L 793.0 127.0 Z" fill="var(--dg-line)"/>
+<text x="780" y="120" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">流式返回</text>
+<text x="410" y="220" fill="var(--dg-muted)" font-size="12" text-anchor="middle">Prefill 与 Decode 拆到不同实例，各自按算力/带宽特征独立扩缩容。</text>
+</svg>
+</figure>
+
 <p><em>图 4-6　PD 分离的部署形态</em></p>
 <p>典型配置：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="c1"># Prefill 节点</span>
-<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span>--model-path<span class="w"> </span>...<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a><span class="w">  </span>--disaggregation-mode<span class="w"> </span>prefill<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a><span class="w">  </span>--disaggregation-transfer-backend<span class="w"> </span>mooncake<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a><span class="w">  </span>--port<span class="w"> </span><span class="m">30000</span>
-<a id="__codelineno-20-6" name="__codelineno-20-6" href="#__codelineno-20-6"></a>
-<a id="__codelineno-20-7" name="__codelineno-20-7" href="#__codelineno-20-7"></a><span class="c1"># Decode 节点</span>
-<a id="__codelineno-20-8" name="__codelineno-20-8" href="#__codelineno-20-8"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span>--model-path<span class="w"> </span>...<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-20-9" name="__codelineno-20-9" href="#__codelineno-20-9"></a><span class="w">  </span>--disaggregation-mode<span class="w"> </span>decode<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-20-10" name="__codelineno-20-10" href="#__codelineno-20-10"></a><span class="w">  </span>--disaggregation-transfer-backend<span class="w"> </span>mooncake<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-20-11" name="__codelineno-20-11" href="#__codelineno-20-11"></a><span class="w">  </span>--port<span class="w"> </span><span class="m">30001</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="c1"># Prefill 节点</span>
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span>--model-path<span class="w"> </span>...<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">  </span>--disaggregation-mode<span class="w"> </span>prefill<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="w">  </span>--disaggregation-transfer-backend<span class="w"> </span>mooncake<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="w">  </span>--port<span class="w"> </span><span class="m">30000</span>
+<a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a>
+<a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="c1"># Decode 节点</span>
+<a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span>--model-path<span class="w"> </span>...<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-9" name="__codelineno-14-9" href="#__codelineno-14-9"></a><span class="w">  </span>--disaggregation-mode<span class="w"> </span>decode<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-10" name="__codelineno-14-10" href="#__codelineno-14-10"></a><span class="w">  </span>--disaggregation-transfer-backend<span class="w"> </span>mooncake<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a><span class="w">  </span>--port<span class="w"> </span><span class="m">30001</span>
 </code></pre></div>
 <p>收益：</p>
 <ul>
@@ -2845,12 +2954,31 @@
 </ul>
 <h3 id="475-hicache-cpu">4.7.5 HiCache：把缓存延伸到 CPU 和磁盘<a class="headerlink" href="#475-hicache-cpu" title="Permanent link">&para;</a></h3>
 <p>GPU 显存有限，Radix Cache 只能保留最近使用的前缀。<strong>HiCache</strong> 把缓存分层（图 4-7）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>GPU HBM（最快，容量最小）
-<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>   ↕ PCIe/NVLink
-<a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>CPU DRAM（较大，较快）
-<a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a>   ↕ 网络/磁盘
-<a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a>SSD/分布式存储（最大，最慢）
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 320" role="img" aria-labelledby="fig-4-7-title fig-4-7-desc">
+<title id="fig-4-7-title">HiCache 的 GPU/CPU/磁盘分层</title>
+<desc id="fig-4-7-desc">KV 按热度在 GPU HBM、CPU DRAM、SSD/分布式存储之间迁移。</desc>
+<rect x="240" y="40" width="340" height="50" rx="10" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.4"/>
+<text x="410.0" y="62" fill="var(--dg-green)" font-size="14" text-anchor="middle" font-weight="600">GPU HBM</text>
+<text x="410.0" y="81" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">最快，容量最小</text>
+<rect x="180" y="130" width="460" height="50" rx="10" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.4"/>
+<text x="410.0" y="152" fill="var(--dg-blue)" font-size="14" text-anchor="middle" font-weight="600">CPU DRAM</text>
+<text x="410.0" y="171" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">较大，较快</text>
+<rect x="120" y="220" width="580" height="50" rx="10" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.4"/>
+<text x="410.0" y="242" fill="var(--dg-amber)" font-size="14" text-anchor="middle" font-weight="600">SSD / 分布式存储</text>
+<text x="410.0" y="261" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">最大，最慢</text>
+<path d="M 410 94 L 410 128" fill="none" stroke="var(--dg-violet)" stroke-width="1.5"/>
+<path d="M 410 128 L 407.0 121.0 L 413.0 121.0 Z" fill="var(--dg-violet)"/>
+<path d="M 410 94 L 413.0 101.0 L 407.0 101.0 Z" fill="var(--dg-violet)"/>
+<text x="422" y="116" fill="var(--dg-muted)" font-size="11" text-anchor="start">PCIe / NVLink</text>
+<path d="M 410 184 L 410 218" fill="none" stroke="var(--dg-violet)" stroke-width="1.5"/>
+<path d="M 410 218 L 407.0 211.0 L 413.0 211.0 Z" fill="var(--dg-violet)"/>
+<path d="M 410 184 L 413.0 191.0 L 407.0 191.0 Z" fill="var(--dg-violet)"/>
+<text x="422" y="206" fill="var(--dg-muted)" font-size="11" text-anchor="start">网络 / 磁盘</text>
+<text x="410" y="300" fill="var(--dg-muted)" font-size="12" text-anchor="middle">越往上越快、越小；HiCache 按访问热度在层间迁移 KV，兼顾命中率与容量。</text>
+</svg>
+</figure>
+
 <p><em>图 4-7　HiCache 的 GPU/CPU/磁盘分层</em></p>
 <p>Radix 树仍然是索引结构，但节点的 KV 可以存放在不同层级；命中时按需预取到 GPU。对长会话、Agent、RAG 等“前缀复用跨请求、跨时间”的负载，HiCache 能显著提高缓存命中率，降低重复 prefill。</p>
 <p>代价是传输延迟与缓存一致性管理；是否开启取决于 workload 的复用距离与网络带宽。</p>
@@ -2865,13 +2993,13 @@
 <li><strong>N-gram</strong>：从上下文匹配候选（版本相关）。</li>
 </ul>
 <p>配置示例：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a><span class="w">  </span>--model-path<span class="w"> </span>meta-llama/Llama-3.1-8B-Instruct<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a><span class="w">  </span>--speculative-algorithm<span class="w"> </span>EAGLE<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a><span class="w">  </span>--speculative-draft-model-path<span class="w"> </span>...<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a><span class="w">  </span>--speculative-num-steps<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a><span class="w">  </span>--speculative-eagle-topk<span class="w"> </span><span class="m">4</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-22-7" name="__codelineno-22-7" href="#__codelineno-22-7"></a><span class="w">  </span>--speculative-num-draft-tokens<span class="w"> </span><span class="m">8</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span>--model-path<span class="w"> </span>meta-llama/Llama-3.1-8B-Instruct<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="w">  </span>--speculative-algorithm<span class="w"> </span>EAGLE<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="w">  </span>--speculative-draft-model-path<span class="w"> </span>...<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="w">  </span>--speculative-num-steps<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a><span class="w">  </span>--speculative-eagle-topk<span class="w"> </span><span class="m">4</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a><span class="w">  </span>--speculative-num-draft-tokens<span class="w"> </span><span class="m">8</span>
 </code></pre></div>
 <p>与所有引擎一样，收益取决于接受率；代码、结构化输出、重复性高的文本更容易加速。</p>
 <h3 id="482">4.8.2 缓存感知路由<a class="headerlink" href="#482" title="Permanent link">&para;</a></h3>
@@ -3029,7 +3157,7 @@ SGLang 现在主要指 SRT 运行时（serving 引擎）；前端语言是它的
 <li>优势在前缀密集、Agent/RAG、结构化输出、大规模 MoE；局限在覆盖广度、树开销与公平性。</li>
 </ul>
 <blockquote>
-<p><strong>用大白话再说一遍</strong>：SGLang 把 KV 组织成一棵“笔记目录树”。相同前缀的请求走同一段路径，不用重新 prefill；哪份卷子要分叉，就在分叉点把那段笔记拆开。若开启缓存感知调度，还会优先安排“路径更长、命中更多”的请求，像先处理开头相同的卷子。结构化输出则是给模型一张“答题卡模板”，只允许填合法的格子，能确定的部分直接快进。</p>
+<p><strong>本章要点</strong>：RadixAttention 用基数树索引 token 前缀，相同前缀共享 KV；树节点保存 KV 池索引，<code>lock_ref</code> 防止运行中的节点被驱逐；LPM 通过优先调度高命中前缀提高吞吐，但存在饥饿风险；SGLang 的前端语言与运行时共同支撑结构化输出、大规模 MoE 与 PD 分离。</p>
 <p><strong>延伸阅读</strong>：SGLang 论文（NeurIPS 2024）、LMSYS 的 RadixAttention 博客、SGLang 文档中的 <a href="https://docs.sglang.io/docs/advanced_features/hicache">HiCache</a> / PD Disaggregation 章节，以及 <code>radix_cache.py</code>、<code>scheduler.py</code> 的源码。</p>
 </blockquote>
 <hr />

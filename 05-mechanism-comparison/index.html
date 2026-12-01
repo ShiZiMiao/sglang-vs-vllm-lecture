@@ -724,10 +724,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#50" class="md-nav__link">
+  <a href="#50-kv" class="md-nav__link">
     <span class="md-ellipsis">
       
-        5.0 先用两种“草稿纸整理法”理解两种方案
+        5.0 两种 KV 管理方案
       
     </span>
   </a>
@@ -1523,10 +1523,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#50" class="md-nav__link">
+  <a href="#50-kv" class="md-nav__link">
     <span class="md-ellipsis">
       
-        5.0 先用两种“草稿纸整理法”理解两种方案
+        5.0 两种 KV 管理方案
       
     </span>
   </a>
@@ -1959,76 +1959,95 @@
 
 <h1 id="5-vs-vs">第 5 章 核心机制正面对比：页表 vs 基数树，通用调度 vs 缓存感知<a class="headerlink" href="#5-vs-vs" title="Permanent link">&para;</a></h1>
 <blockquote>
-<p><strong>本章目标</strong>：把第 3、4 章的知识放在同一张桌子上，逐项比较 KV 管理、调度、执行与分布式策略，并回答一个关键问题：<strong>这些设计差异在什么 workload 下才真正转化为性能差异？</strong></p>
+<p><strong>本章目标</strong>：把第 3、4 章的知识放在同一个框架下，逐项比较 KV 管理、调度、执行与分布式策略，并回答一个关键问题：<strong>这些设计差异在什么 workload 下才真正转化为性能差异？</strong></p>
 <p><strong>先修知识</strong>：<a href="../03-vllm/">第 3 章</a> 的块表/块哈希、<a href="../04-sglang/">第 4 章</a> 的基数树/缓存感知调度。如果只记得“vLLM 分块、SGLang 种树”，也能读，但建议先补完这两章。</p>
-<p><strong>一句话概括</strong>：vLLM 像“固定大小的活页纸 + 页码目录”，SGLang 像“按前缀共享的笔记目录树”；一个胜在通用和简单，一个胜在前缀复用和可选的缓存感知调度。</p>
-<p><strong>给零基础同学</strong>：本章不是要你判定“谁更强”，而是教你判断“在什么条件下谁更合适”。先看 5.0 的类比，再看表格，最后用 5.5 的公式估算自己的场景。</p>
+<p><strong>一句话概括</strong>：vLLM 用固定大小块 + 块表做块级管理，SGLang 用基数树做 token 级前缀索引；一个胜在通用和简单，一个胜在前缀复用和可选的缓存感知调度。</p>
+<p><strong>给零基础同学</strong>：本章不是要你判定“谁更强”，而是教你判断“在什么条件下谁更合适”。先看 5.0 的机制对比，再看表格，最后用 5.5 的公式估算自己的场景。</p>
 </blockquote>
 <hr />
-<h2 id="50">5.0 先用两种“草稿纸整理法”理解两种方案<a class="headerlink" href="#50" title="Permanent link">&para;</a></h2>
-<p>vLLM 用固定大小的块 + 块表管理 KV；SGLang 用基数树做 token 级前缀索引。假设考场要给每份卷子准备草稿纸：</p>
-<p><strong>vLLM 的做法：固定页 + 页码目录</strong></p>
-<ul>
-<li>把笔记按固定格数装进标准活页纸（本章示例 16 格；vLLM 0.34.0 默认 64）；</li>
-<li>每页贴编号，纸堆里的页可以不连号；</li>
-<li>一张页码目录记录“第 1 段在 7 号页、第 2 段在 3 号页……”；</li>
-<li>两份卷子如果前几页完全一样，可以暂时共用同一页；</li>
-<li>要改其中一段，就把那一页复制一份再改；</li>
-<li>每页可能有空格（最后没写满），但不会出现“总空白够、却找不到连续三页”的问题。</li>
-</ul>
-<p><strong>SGLang 的做法：按前缀共享的笔记目录</strong></p>
-<ul>
-<li>把每份卷子的笔记从开头往后接进同一本目录；</li>
-<li>相同的开头共享前面那段笔记，分叉后各记各的；</li>
-<li>每段笔记记下它在草稿纸池里占哪些格子的索引；</li>
-<li>段长可变，任意长度的共享前缀都能复用；</li>
-<li>分支很多、前缀很长时，共享得非常细；</li>
-<li>但要维护一棵目录树，找位置、分叉、回收都需要额外操作。</li>
-</ul>
+<h2 id="50-kv">5.0 两种 KV 管理方案<a class="headerlink" href="#50-kv" title="Permanent link">&para;</a></h2>
+<p>vLLM 用固定大小的块 + 块表管理 KV；SGLang 用基数树做 token 级前缀索引。两者的核心差异在“分配单位”和“共享粒度”：</p>
 <table>
 <thead>
 <tr>
-<th>草稿纸方案</th>
-<th>引擎</th>
-<th>强项</th>
-<th>代价</th>
+<th>维度</th>
+<th>vLLM：块 + 块表</th>
+<th>SGLang：基数树</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>固定页 + 页码目录</td>
-<td>vLLM</td>
-<td>通用、简单、kernel 友好</td>
-<td>共享粒度受固定页大小限制（本章示例 16 token）</td>
+<td>分配单位</td>
+<td>固定大小 block（本章示例 16 token；0.34.0 默认 64）</td>
+<td>分页/槽位池，<code>page_size</code> 默认 1</td>
 </tr>
 <tr>
-<td>共享笔记目录 + 树</td>
-<td>SGLang</td>
-<td>token 级前缀复用、缓存感知调度（可选）</td>
+<td>索引结构</td>
+<td>逻辑块 → 物理块</td>
+<td>token 前缀 → KV 索引</td>
+</tr>
+<tr>
+<td>共享粒度</td>
+<td>块级</td>
+<td>token 级（<code>page_size=1</code> 时）</td>
+</tr>
+<tr>
+<td>碎片形态</td>
+<td>块内碎片，无外部碎片</td>
+<td>树节点开销，按 token 分配</td>
+</tr>
+<tr>
+<td>主要代价</td>
+<td>共享粒度受块大小限制</td>
 <td>树维护开销、公平性风险</td>
 </tr>
 </tbody>
 </table>
-<p>这个类比只强调“索引与共享方式”；SGLang 底层仍然需要活页纸/槽位来放 KV，只是它可以把共享粒度做到单个 token（<code>page_size=1</code> 时），而不是一整页。理解了这张表，后面的对比表就只是“细节展开”。</p>
+<p>SGLang 底层仍然需要块/槽位池来放 KV，基数树只是索引结构，不替代底层分配。理解了这张表，后面的对比表就只是“细节展开”。</p>
 <hr />
 <h2 id="51">5.1 两条技术路线的一张图<a class="headerlink" href="#51" title="Permanent link">&para;</a></h2>
 <p>两条路线的端到端差异可以压缩成图 5-1：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>vLLM:
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  请求 → FCFS/token budget 调度
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>       → 固定大小块（本章示例 16 token；默认 64）
-<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>       → block table: 逻辑块 → 物理块
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>       → 块级哈希前缀缓存 + LRU
-<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>       → PagedAttention kernel
-<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>       → CUDA Graph / 多种 backend
-<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>
-<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>SGLang:
-<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>  请求 → FCFS（默认）/ LPM / DFS-weight（可选）
-<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>       → token 级 KV 池（page size 默认 1）
-<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>       → radix tree: token 前缀 → KV 索引
-<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>       → 节点分裂 + 引用计数 + LRU 叶子驱逐
-<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>       → FlashInfer/FA3/FlashMLA 等 backend
-<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>       → overlap scheduler + CUDA Graph
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 460" role="img" aria-labelledby="fig-5-1-title fig-5-1-desc">
+<title id="fig-5-1-title">vLLM 与 SGLang 的两条技术路线</title>
+<desc id="fig-5-1-desc">按调度、KV 单位、映射结构、缓存策略、注意力 kernel、执行优化六个环节对比两条路线。</desc>
+<text x="185" y="30" fill="var(--dg-blue)" font-size="14" text-anchor="middle" font-weight="600">vLLM</text>
+<text x="410" y="30" fill="var(--dg-muted)" font-size="12" text-anchor="middle">环节</text>
+<text x="635" y="30" fill="var(--dg-green)" font-size="14" text-anchor="middle" font-weight="600">SGLang</text>
+<rect x="40" y="56" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="84" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">FCFS / token budget 调度</text>
+<text x="410" y="84" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">调度</text>
+<rect x="490" y="56" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="84" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">FCFS / LPM / DFS-weight</text>
+<rect x="40" y="116" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="144" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">固定大小块（示例 16；默认 64）</text>
+<text x="410" y="144" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">KV 单位</text>
+<rect x="490" y="116" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="144" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">token 级 KV 池（page size 默认 1）</text>
+<rect x="40" y="176" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="204" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">block table：逻辑块 → 物理块</text>
+<text x="410" y="204" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">映射结构</text>
+<rect x="490" y="176" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="204" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">radix tree：token 前缀 → KV 索引</text>
+<rect x="40" y="236" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="264" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">块级哈希前缀缓存 + LRU</text>
+<text x="410" y="264" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">缓存策略</text>
+<rect x="490" y="236" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="264" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">节点分裂 + 引用计数 + 叶子 LRU</text>
+<rect x="40" y="296" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="324" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">PagedAttention kernel</text>
+<text x="410" y="324" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">注意力 kernel</text>
+<rect x="490" y="296" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="324" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">FlashInfer / FA3 / FlashMLA</text>
+<rect x="40" y="356" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="384" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">CUDA Graph / 多 backend</text>
+<text x="410" y="384" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">执行优化</text>
+<rect x="490" y="356" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="384" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">overlap scheduler + CUDA Graph</text>
+<text x="410" y="444" fill="var(--dg-muted)" font-size="12" text-anchor="middle">两条路线不是互斥的：vLLM 也在补缓存感知调度，SGLang 也在完善通用块管理。</text>
+</svg>
+</figure>
+
 <p><em>图 5-1　vLLM 与 SGLang 的两条技术路线</em></p>
 <p>两者都建立在 continuous batching 之上，都支持 chunked prefill、prefix caching、CUDA Graph、投机解码、TP/PP/DP/EP、PD 分离。<strong>差异不在“有没有”，而在“数据结构与默认策略”</strong>。</p>
 <hr />
@@ -2108,14 +2127,49 @@
 </blockquote>
 <h3 id="523-copy-on-write">5.2.3 共享与 Copy-on-Write<a class="headerlink" href="#523-copy-on-write" title="Permanent link">&para;</a></h3>
 <p>vLLM 的 COW 发生在“共享块还有空位、某条序列要往这个空位继续写入”时（图 5-2）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>A、B 共享块 9（只填了一半）
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>B 要往块 9 的空位写 → 分配块 15，复制块 9 已有内容 → B 的块表改为 [..., 15]
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>若块 9 已满：B 直接分配新块追加，不需要复制块 9
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 320" role="img" aria-labelledby="fig-5-2-title fig-5-2-desc">
+<title id="fig-5-2-title">块级 COW 与树节点共享的写入路径</title>
+<desc id="fig-5-2-desc">B 往共享的半满块 9 写入时，先分配新块 15、复制块 9 的内容，再改 B 的块表。</desc>
+<text x="160" y="40" fill="var(--dg-fg)" font-size="12" text-anchor="middle" font-weight="600">块 9（A、B 共享，ref = 2）</text>
+<rect x="60" y="58" width="200" height="56" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.3"/>
+<rect x="64" y="62" width="42" height="48" rx="5" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<rect x="114" y="62" width="42" height="48" rx="5" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<line x1="110" y1="64" x2="110" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="160" y1="64" x2="160" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="210" y1="64" x2="210" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<text x="160" y="134" fill="var(--dg-muted)" font-size="11" text-anchor="middle">已用 2 / 4 个槽位</text>
+<path d="M 260 86 H 400 V 200 H 448" fill="none" stroke="var(--dg-amber)" stroke-width="1.5"/>
+<path d="M 400 200 L 448 200" fill="none" stroke="var(--dg-amber)" stroke-width="1.5"/>
+<path d="M 448 200 L 441.0 203.0 L 441.0 197.0 Z" fill="var(--dg-amber)"/>
+<text x="270" y="76" fill="var(--dg-amber)" font-size="11.5" text-anchor="start" font-weight="600">B 写入新 token</text>
+<text x="550" y="40" fill="var(--dg-fg)" font-size="12" text-anchor="middle" font-weight="600">块 9（A，ref = 1）</text>
+<rect x="450" y="58" width="200" height="56" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.3"/>
+<rect x="454" y="62" width="42" height="48" rx="5" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<rect x="504" y="62" width="42" height="48" rx="5" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<line x1="500" y1="64" x2="500" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="550" y1="64" x2="550" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="600" y1="64" x2="600" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<text x="550" y="162" fill="var(--dg-fg)" font-size="12" text-anchor="middle" font-weight="600">块 15（B，新分配）</text>
+<rect x="450" y="180" width="200" height="56" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.3"/>
+<rect x="454" y="184" width="42" height="48" rx="5" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<rect x="504" y="184" width="42" height="48" rx="5" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<line x1="500" y1="186" x2="500" y2="230" stroke="var(--dg-line)" stroke-width="1"/>
+<rect x="554" y="184" width="42" height="48" rx="5" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<line x1="550" y1="186" x2="550" y2="230" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="600" y1="186" x2="600" y2="230" stroke="var(--dg-line)" stroke-width="1"/>
+<path d="M 670 114 L 670 178" fill="none" stroke="var(--dg-amber)" stroke-width="1.5"/>
+<path d="M 670 178 L 667.0 171.0 L 673.0 171.0 Z" fill="var(--dg-amber)"/>
+<text x="682" y="150" fill="var(--dg-amber)" font-size="11" text-anchor="start">复制 9 的内容</text>
+<text x="40" y="276" fill="var(--dg-fg)" font-size="12" text-anchor="start" font-weight="600">B 的块表：[…, 9] → […, 15]；A 的块表不变。</text>
+<text x="410" y="304" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">若块 9 已满，B 直接分配新块追加，不需要复制块 9。</text>
+</svg>
+</figure>
+
 <p><em>图 5-2　块级 COW 与树节点共享的写入路径</em></p>
 <p>SGLang 的共享发生在树节点上：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>A、B 共享节点 N 的 KV 索引
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>B 继续生成 → 新 token 的 KV 写入新节点/新索引，不影响 N
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>A、B 共享节点 N 的 KV 索引
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>B 继续生成 → 新 token 的 KV 写入新节点/新索引，不影响 N
 </code></pre></div>
 <p>区别在于：</p>
 <ul>
@@ -2220,17 +2274,17 @@
 </blockquote>
 <h3 id="532">5.3.2 调度流程的差异<a class="headerlink" href="#532" title="Permanent link">&para;</a></h3>
 <p>vLLM（概念版）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>1. 先跑 running：decode 或继续 chunked prefill
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>2. 再跑 waiting：按到达顺序准入
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>3. token budget 用完则停
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>4. 显存不足则抢占（recompute）
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>1. 先跑 running：decode 或继续 chunked prefill
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>2. 再跑 waiting：按到达顺序准入
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>3. token budget 用完则停
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>4. 显存不足则抢占（recompute）
 </code></pre></div>
 <p>SGLang（概念版）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>1. 对 waiting 中每个请求做 match_prefix，得到可复用 token 数
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>2. 若启用 LPM，按匹配长度排序；若默认 FCFS，则按到达顺序
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>3. 先跑 running，再用剩余预算准入 waiting
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>4. 高命中请求优先（仅 LPM 等策略），必要时 chunked prefill
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>5. 显存不足则驱逐 LRU 叶子 / 抢占
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>1. 对 waiting 中每个请求做 match_prefix，得到可复用 token 数
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>2. 若启用 LPM，按匹配长度排序；若默认 FCFS，则按到达顺序
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>3. 先跑 running，再用剩余预算准入 waiting
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>4. 高命中请求优先（仅 LPM 等策略），必要时 chunked prefill
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>5. 显存不足则驱逐 LRU 叶子 / 抢占
 </code></pre></div>
 <p>差异的核心是第 2 步：<strong>vLLM 的 waiting 顺序是“谁先来”；SGLang 默认也是“谁先来”，但开启 LPM 后可以变成“谁命中多”</strong>。</p>
 <h3 id="533-lpm">5.3.3 什么时候 LPM 真的有用（前提：已启用）<a class="headerlink" href="#533-lpm" title="Permanent link">&para;</a></h3>
@@ -2306,33 +2360,33 @@
 <li>当前 KV 池充足，无抢占。</li>
 </ul>
 <h3 id="541-vllm">5.4.1 vLLM 的走法<a class="headerlink" href="#541-vllm" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>1. Tokenize → 3000 tokens
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>2. 计算块哈希：
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>   - 前 2000 token = 125 个完整块
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>   - 逐块查 cached_block_hash_to_block
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>   - 命中 125 块，引用计数 +1
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>3. 剩余 1000 token 需要 prefill：
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>   - 分配 63 个新块（1000/16 = 62.5 → 63）
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>   - 最后一个块只用了 8 个 token
-<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>4. Prefill 1000 token，写入新块
-<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>5. Decode 200 步，每步追加 1 token，必要时分配新块
-<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>6. 请求结束：
-<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>   - 新生成的完整块注册哈希，供后续复用
-<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>   - 所有块引用计数减 1，回到空闲队列
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>1. Tokenize → 3000 tokens
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>2. 计算块哈希：
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>   - 前 2000 token = 125 个完整块
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>   - 逐块查 cached_block_hash_to_block
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>   - 命中 125 块，引用计数 +1
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>3. 剩余 1000 token 需要 prefill：
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>   - 分配 63 个新块（1000/16 = 62.5 → 63）
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>   - 最后一个块只用了 8 个 token
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>4. Prefill 1000 token，写入新块
+<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>5. Decode 200 步，每步追加 1 token，必要时分配新块
+<a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>6. 请求结束：
+<a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>   - 新生成的完整块注册哈希，供后续复用
+<a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>   - 所有块引用计数减 1，回到空闲队列
 </code></pre></div>
 <h3 id="542-sglang">5.4.2 SGLang 的走法<a class="headerlink" href="#542-sglang" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>1. Tokenize → 3000 tokens
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>2. match_prefix：
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>   - 在 radix tree 中匹配到 2000 token 的节点
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>   - 返回 2000 个 KV 索引，引用计数 +1
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>3. 剩余 1000 token 需要 prefill：
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>   - 从 token 池分配 1000 个槽位
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>   - 调用 attention backend，用已匹配的 KV 索引 + 新 token 计算
-<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>4. Prefill 1000 token
-<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>5. Decode 200 步，每步分配 1 个新槽位
-<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a>6. 请求结束：
-<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>   - 把完整序列（3000 + 200）插入 radix tree
-<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a>   - 未共享部分的 KV 保留在树中，引用计数归零后可被驱逐
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>1. Tokenize → 3000 tokens
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>2. match_prefix：
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>   - 在 radix tree 中匹配到 2000 token 的节点
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>   - 返回 2000 个 KV 索引，引用计数 +1
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>3. 剩余 1000 token 需要 prefill：
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>   - 从 token 池分配 1000 个槽位
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>   - 调用 attention backend，用已匹配的 KV 索引 + 新 token 计算
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>4. Prefill 1000 token
+<a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>5. Decode 200 步，每步分配 1 个新槽位
+<a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>6. 请求结束：
+<a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>   - 把完整序列（3000 + 200）插入 radix tree
+<a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>   - 未共享部分的 KV 保留在树中，引用计数归零后可被驱逐
 </code></pre></div>
 <h3 id="543">5.4.3 差异总结<a class="headerlink" href="#543" title="Permanent link">&para;</a></h3>
 <p>在这个“块对齐、前缀很长”的例子中，两者都复用了 2000 token，差异很小。真正拉开差距的是：</p>
@@ -2889,7 +2943,7 @@
 <li>选型不要背结论，要用自己的 workload 做对照实验（第 7、8 章）。</li>
 </ul>
 <blockquote>
-<p><strong>用大白话再说一遍</strong>：vLLM 像固定大小的活页纸，整齐、通用、好管理；SGLang 像共享笔记目录树，相同前缀共享得细、找笔记快，但树要维护。卷子（请求）前缀越相似、共享越多，目录树越有优势；如果每份卷子都完全不一样，活页纸反而更省心。</p>
+<p><strong>本章要点</strong>：vLLM 以固定大小块 + 块表做块级管理，SGLang 以基数树做 token 级前缀索引；差异主要体现在共享粒度、碎片形态、树维护开销与调度策略。是否重要取决于共享前缀比例、对齐、分支数、缓存压力、输出长度与 SLO，最终要用自己的 workload 做对照实验。</p>
 </blockquote>
 <hr />
 <h2 id="_1">思考题<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h2>

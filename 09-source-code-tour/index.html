@@ -1936,116 +1936,144 @@
 </code></pre></div>
 <h3 id="921">9.2.1 一次请求的调用链<a class="headerlink" href="#921" title="Permanent link">&para;</a></h3>
 <p>完整调用链如图 9-1 所示：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>POST /v1/chat/completions
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>  │
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>  ▼
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>vllm/entrypoints/openai/api_server.py
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>  │  解析 OpenAI 请求，构造 ChatCompletionRequest
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>  ▼
-<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>OpenAIServingChat.create_chat_completion()
-<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>  │  套 chat template、校验参数
-<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>  ▼
-<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>AsyncLLM.generate()
-<a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>  │  生成 request_id，注册输出队列
-<a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>  ▼
-<a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>EngineCore.add_request()          ← 跨进程 ZMQ
-<a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a>  │  请求进入 waiting 队列
-<a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a>  ▼
-<a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a>Scheduler.schedule()              ← 每个 iteration 调用
-<a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a>  │  产出 SchedulerOutput：
-<a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a>  │    - 本步要跑的请求
-<a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a>  │    - 每条请求的 num_scheduled_tokens
-<a id="__codelineno-2-20" name="__codelineno-2-20" href="#__codelineno-2-20"></a>  │    - 新分配的 KV blocks
-<a id="__codelineno-2-21" name="__codelineno-2-21" href="#__codelineno-2-21"></a>  ▼
-<a id="__codelineno-2-22" name="__codelineno-2-22" href="#__codelineno-2-22"></a>Executor.execute_model(SchedulerOutput)
-<a id="__codelineno-2-23" name="__codelineno-2-23" href="#__codelineno-2-23"></a>  │
-<a id="__codelineno-2-24" name="__codelineno-2-24" href="#__codelineno-2-24"></a>  ▼
-<a id="__codelineno-2-25" name="__codelineno-2-25" href="#__codelineno-2-25"></a>GPUWorker.execute_model()
-<a id="__codelineno-2-26" name="__codelineno-2-26" href="#__codelineno-2-26"></a>  │
-<a id="__codelineno-2-27" name="__codelineno-2-27" href="#__codelineno-2-27"></a>  ▼
-<a id="__codelineno-2-28" name="__codelineno-2-28" href="#__codelineno-2-28"></a>GPUModelRunner.execute_model()
-<a id="__codelineno-2-29" name="__codelineno-2-29" href="#__codelineno-2-29"></a>  │  构造 input_ids / positions / slot_mapping / block_tables
-<a id="__codelineno-2-30" name="__codelineno-2-30" href="#__codelineno-2-30"></a>  │  调用 model.forward()
-<a id="__codelineno-2-31" name="__codelineno-2-31" href="#__codelineno-2-31"></a>  ▼
-<a id="__codelineno-2-32" name="__codelineno-2-32" href="#__codelineno-2-32"></a>Model.forward() → AttentionBackend → Sampler
-<a id="__codelineno-2-33" name="__codelineno-2-33" href="#__codelineno-2-33"></a>  │
-<a id="__codelineno-2-34" name="__codelineno-2-34" href="#__codelineno-2-34"></a>  ▼
-<a id="__codelineno-2-35" name="__codelineno-2-35" href="#__codelineno-2-35"></a>EngineCoreOutput
-<a id="__codelineno-2-36" name="__codelineno-2-36" href="#__codelineno-2-36"></a>  │  ZMQ 回传
-<a id="__codelineno-2-37" name="__codelineno-2-37" href="#__codelineno-2-37"></a>  ▼
-<a id="__codelineno-2-38" name="__codelineno-2-38" href="#__codelineno-2-38"></a>OutputProcessor.process_outputs()
-<a id="__codelineno-2-39" name="__codelineno-2-39" href="#__codelineno-2-39"></a>  │  停止判断、增量 detokenize
-<a id="__codelineno-2-40" name="__codelineno-2-40" href="#__codelineno-2-40"></a>  ▼
-<a id="__codelineno-2-41" name="__codelineno-2-41" href="#__codelineno-2-41"></a>AsyncLLM 输出队列 → SSE 流
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 790" role="img" aria-labelledby="fig-9-1-title fig-9-1-desc">
+<title id="fig-9-1-title">vLLM 一次请求的完整调用链</title>
+<desc id="fig-9-1-desc">从 HTTP 入口、OpenAIServingChat、AsyncLLM、EngineCore、Scheduler，到 GPU Worker 和 OutputProcessor。</desc>
+<rect x="40" y="30" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="56" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">POST /v1/chat/completions</text>
+<text x="560" y="46" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">OpenAI 兼容入口</tspan></text>
+<rect x="40" y="88" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="114" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">vllm/entrypoints/openai/api_server.py</text>
+<text x="560" y="104" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">解析请求，构造</tspan><tspan x="560" dy="14" fill="var(--dg-muted)" font-size="11">ChatCompletionRequest</tspan></text>
+<path d="M 290 72 L 290 86" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 86 L 287.5 80.0 L 292.5 80.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="146" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="172" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">OpenAIServingChat.create_chat_completion()</text>
+<text x="560" y="162" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">套 chat template、校验参数</tspan></text>
+<path d="M 290 130 L 290 144" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 144 L 287.5 138.0 L 292.5 138.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="204" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="230" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">AsyncLLM.generate()</text>
+<text x="560" y="220" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">生成 request_id，注册输出队列</tspan></text>
+<path d="M 290 188 L 290 202" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 202 L 287.5 196.0 L 292.5 196.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="262" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="288" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">EngineCore.add_request()  ← ZMQ</text>
+<text x="560" y="278" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">跨进程 ZMQ；进入 waiting 队列</tspan></text>
+<path d="M 290 246 L 290 260" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 260 L 287.5 254.0 L 292.5 254.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="320" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="346" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Scheduler.schedule()</text>
+<text x="560" y="336" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">每个 iteration 调用，</tspan><tspan x="560" dy="14" fill="var(--dg-muted)" font-size="11">产出 SchedulerOutput</tspan></text>
+<path d="M 290 304 L 290 318" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 318 L 287.5 312.0 L 292.5 312.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="378" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="404" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Executor.execute_model(SchedulerOutput)</text>
+<text x="560" y="394" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">分配 KV、组批的结果</tspan></text>
+<path d="M 290 362 L 290 376" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 376 L 287.5 370.0 L 292.5 370.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="436" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="462" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">GPUWorker.execute_model()</text>
+<text x="560" y="452" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">每张 GPU 一个 Worker</tspan></text>
+<path d="M 290 420 L 290 434" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 434 L 287.5 428.0 L 292.5 428.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="494" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="520" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">GPUModelRunner.execute_model()</text>
+<text x="560" y="510" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">构造 input_ids / positions /</tspan><tspan x="560" dy="14" fill="var(--dg-muted)" font-size="11">slot_mapping / block_tables</tspan></text>
+<path d="M 290 478 L 290 492" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 492 L 287.5 486.0 L 292.5 486.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="552" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="578" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Model.forward() → AttentionBackend → Sampler</text>
+<text x="560" y="568" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">前向 → 注意力 → 采样</tspan></text>
+<path d="M 290 536 L 290 550" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 550 L 287.5 544.0 L 292.5 544.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="610" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="636" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">EngineCoreOutput  ← ZMQ</text>
+<text x="560" y="626" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">ZMQ 回传</tspan></text>
+<path d="M 290 594 L 290 608" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 608 L 287.5 602.0 L 292.5 602.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="668" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="694" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">OutputProcessor.process_outputs()</text>
+<text x="560" y="684" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">停止判断、增量 detokenize</tspan></text>
+<path d="M 290 652 L 290 666" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 666 L 287.5 660.0 L 292.5 660.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="726" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="752" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">AsyncLLM 输出队列 → SSE</text>
+<text x="560" y="742" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">SSE 流式返回</tspan></text>
+<path d="M 290 710 L 290 724" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 724 L 287.5 718.0 L 292.5 718.0 Z" fill="var(--dg-line)"/>
+</svg>
+</figure>
+
 <p><em>图 9-1　vLLM 一次请求的完整调用链</em></p>
 <h3 id="922">9.2.2 关键数据结构<a class="headerlink" href="#922" title="Permanent link">&para;</a></h3>
 <p><strong>Request</strong>（<code>vllm/v1/request.py</code> 附近）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">Request</span><span class="p">:</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="n">request_id</span><span class="p">:</span> <span class="nb">str</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    <span class="n">prompt_token_ids</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>    <span class="n">sampling_params</span><span class="p">:</span> <span class="n">SamplingParams</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    <span class="n">num_computed_tokens</span><span class="p">:</span> <span class="nb">int</span>      <span class="c1"># 已经算过 prefill 的 token 数</span>
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>    <span class="n">num_tokens</span><span class="p">:</span> <span class="nb">int</span>               <span class="c1"># prompt + 已生成</span>
-<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>    <span class="n">block_ids</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>          <span class="c1"># 逻辑块 → 物理块</span>
-<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>    <span class="n">status</span><span class="p">:</span> <span class="n">RequestStatus</span>         <span class="c1"># WAITING/RUNNING/FINISHED</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">Request</span><span class="p">:</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="n">request_id</span><span class="p">:</span> <span class="nb">str</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>    <span class="n">prompt_token_ids</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>    <span class="n">sampling_params</span><span class="p">:</span> <span class="n">SamplingParams</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>    <span class="n">num_computed_tokens</span><span class="p">:</span> <span class="nb">int</span>      <span class="c1"># 已经算过 prefill 的 token 数</span>
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>    <span class="n">num_tokens</span><span class="p">:</span> <span class="nb">int</span>               <span class="c1"># prompt + 已生成</span>
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>    <span class="n">block_ids</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>          <span class="c1"># 逻辑块 → 物理块</span>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>    <span class="n">status</span><span class="p">:</span> <span class="n">RequestStatus</span>         <span class="c1"># WAITING/RUNNING/FINISHED</span>
 </code></pre></div>
 <p><strong>SchedulerOutput</strong>：调度器与执行器之间的契约，包含本步的请求、token 数、KV 块分配、已完成请求等。不同版本字段会变，但核心语义稳定。</p>
 <p><strong>KVCacheBlock</strong>：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">KVCacheBlock</span><span class="p">:</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="n">block_id</span><span class="p">:</span> <span class="nb">int</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>    <span class="n">ref_cnt</span><span class="p">:</span> <span class="nb">int</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    <span class="n">block_hash</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>    <span class="n">prev_free</span><span class="p">:</span> <span class="n">KVCacheBlock</span> <span class="o">|</span> <span class="kc">None</span>
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>    <span class="n">next_free</span><span class="p">:</span> <span class="n">KVCacheBlock</span> <span class="o">|</span> <span class="kc">None</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">KVCacheBlock</span><span class="p">:</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="n">block_id</span><span class="p">:</span> <span class="nb">int</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    <span class="n">ref_cnt</span><span class="p">:</span> <span class="nb">int</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>    <span class="n">block_hash</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    <span class="n">prev_free</span><span class="p">:</span> <span class="n">KVCacheBlock</span> <span class="o">|</span> <span class="kc">None</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>    <span class="n">next_free</span><span class="p">:</span> <span class="n">KVCacheBlock</span> <span class="o">|</span> <span class="kc">None</span>
 </code></pre></div>
 <h3 id="923">9.2.3 调度器伪代码<a class="headerlink" href="#923" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">schedule</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SchedulerOutput</span><span class="p">:</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="n">token_budget</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_num_batched_tokens</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="n">scheduled_new</span> <span class="o">=</span> <span class="p">[]</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>    <span class="n">scheduled_running</span> <span class="o">=</span> <span class="p">[]</span>
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>    <span class="c1"># 1. running 优先：decode 或继续 chunked prefill</span>
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>    <span class="k">for</span> <span class="n">request</span> <span class="ow">in</span> <span class="nb">list</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">running</span><span class="p">):</span>
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>        <span class="k">if</span> <span class="n">token_budget</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
-<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>            <span class="k">break</span>
-<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>        <span class="n">num_new_tokens</span> <span class="o">=</span> <span class="n">request</span><span class="o">.</span><span class="n">num_tokens</span> <span class="o">-</span> <span class="n">request</span><span class="o">.</span><span class="n">num_computed_tokens</span>
-<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>        <span class="n">num_new_tokens</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">num_new_tokens</span><span class="p">,</span> <span class="n">token_budget</span><span class="p">)</span>
-<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>
-<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>        <span class="n">new_blocks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">kv_cache_manager</span><span class="o">.</span><span class="n">allocate_slots</span><span class="p">(</span>
-<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>            <span class="n">request</span><span class="p">,</span> <span class="n">num_new_tokens</span>
-<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>        <span class="p">)</span>
-<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>        <span class="k">if</span> <span class="n">new_blocks</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">_preempt</span><span class="p">(</span><span class="n">request</span><span class="p">)</span>      <span class="c1"># 显存不足：抢占</span>
-<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>            <span class="k">continue</span>
-<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>
-<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>        <span class="n">scheduled_running</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">request</span><span class="p">,</span> <span class="n">num_new_tokens</span><span class="p">))</span>
-<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>        <span class="n">token_budget</span> <span class="o">-=</span> <span class="n">num_new_tokens</span>
-<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a>
-<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a>    <span class="c1"># 2. waiting 补充：按 FCFS/priority 准入</span>
-<a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a>    <span class="k">while</span> <span class="bp">self</span><span class="o">.</span><span class="n">waiting</span> <span class="ow">and</span> <span class="n">token_budget</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
-<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a>        <span class="n">request</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">waiting</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>        <span class="n">num_new_tokens</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span>
-<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a>            <span class="n">request</span><span class="o">.</span><span class="n">num_prompt_tokens</span> <span class="o">-</span> <span class="n">request</span><span class="o">.</span><span class="n">num_computed_tokens</span><span class="p">,</span>
-<a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a>            <span class="n">token_budget</span><span class="p">,</span>
-<a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a>        <span class="p">)</span>
-<a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a>        <span class="n">new_blocks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">kv_cache_manager</span><span class="o">.</span><span class="n">allocate_slots</span><span class="p">(</span>
-<a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a>            <span class="n">request</span><span class="p">,</span> <span class="n">num_new_tokens</span>
-<a id="__codelineno-5-32" name="__codelineno-5-32" href="#__codelineno-5-32"></a>        <span class="p">)</span>
-<a id="__codelineno-5-33" name="__codelineno-5-33" href="#__codelineno-5-33"></a>        <span class="k">if</span> <span class="n">new_blocks</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-<a id="__codelineno-5-34" name="__codelineno-5-34" href="#__codelineno-5-34"></a>            <span class="k">break</span>
-<a id="__codelineno-5-35" name="__codelineno-5-35" href="#__codelineno-5-35"></a>
-<a id="__codelineno-5-36" name="__codelineno-5-36" href="#__codelineno-5-36"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">waiting</span><span class="o">.</span><span class="n">popleft</span><span class="p">()</span>
-<a id="__codelineno-5-37" name="__codelineno-5-37" href="#__codelineno-5-37"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">running</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">request</span><span class="p">)</span>
-<a id="__codelineno-5-38" name="__codelineno-5-38" href="#__codelineno-5-38"></a>        <span class="n">scheduled_new</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">request</span><span class="p">,</span> <span class="n">num_new_tokens</span><span class="p">))</span>
-<a id="__codelineno-5-39" name="__codelineno-5-39" href="#__codelineno-5-39"></a>        <span class="n">token_budget</span> <span class="o">-=</span> <span class="n">num_new_tokens</span>
-<a id="__codelineno-5-40" name="__codelineno-5-40" href="#__codelineno-5-40"></a>
-<a id="__codelineno-5-41" name="__codelineno-5-41" href="#__codelineno-5-41"></a>    <span class="k">return</span> <span class="n">SchedulerOutput</span><span class="p">(</span>
-<a id="__codelineno-5-42" name="__codelineno-5-42" href="#__codelineno-5-42"></a>        <span class="n">scheduled_new_reqs</span><span class="o">=</span><span class="n">scheduled_new</span><span class="p">,</span>
-<a id="__codelineno-5-43" name="__codelineno-5-43" href="#__codelineno-5-43"></a>        <span class="n">scheduled_running_reqs</span><span class="o">=</span><span class="n">scheduled_running</span><span class="p">,</span>
-<a id="__codelineno-5-44" name="__codelineno-5-44" href="#__codelineno-5-44"></a>        <span class="n">num_scheduled_tokens</span><span class="o">=</span><span class="p">{</span><span class="o">...</span><span class="p">},</span>
-<a id="__codelineno-5-45" name="__codelineno-5-45" href="#__codelineno-5-45"></a>        <span class="o">...</span>
-<a id="__codelineno-5-46" name="__codelineno-5-46" href="#__codelineno-5-46"></a>    <span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">schedule</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SchedulerOutput</span><span class="p">:</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="n">token_budget</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_num_batched_tokens</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>    <span class="n">scheduled_new</span> <span class="o">=</span> <span class="p">[]</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    <span class="n">scheduled_running</span> <span class="o">=</span> <span class="p">[]</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>    <span class="c1"># 1. running 优先：decode 或继续 chunked prefill</span>
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>    <span class="k">for</span> <span class="n">request</span> <span class="ow">in</span> <span class="nb">list</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">running</span><span class="p">):</span>
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>        <span class="k">if</span> <span class="n">token_budget</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+<a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>            <span class="k">break</span>
+<a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>        <span class="n">num_new_tokens</span> <span class="o">=</span> <span class="n">request</span><span class="o">.</span><span class="n">num_tokens</span> <span class="o">-</span> <span class="n">request</span><span class="o">.</span><span class="n">num_computed_tokens</span>
+<a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>        <span class="n">num_new_tokens</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">num_new_tokens</span><span class="p">,</span> <span class="n">token_budget</span><span class="p">)</span>
+<a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>
+<a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a>        <span class="n">new_blocks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">kv_cache_manager</span><span class="o">.</span><span class="n">allocate_slots</span><span class="p">(</span>
+<a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>            <span class="n">request</span><span class="p">,</span> <span class="n">num_new_tokens</span>
+<a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a>        <span class="p">)</span>
+<a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a>        <span class="k">if</span> <span class="n">new_blocks</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+<a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">_preempt</span><span class="p">(</span><span class="n">request</span><span class="p">)</span>      <span class="c1"># 显存不足：抢占</span>
+<a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a>            <span class="k">continue</span>
+<a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a>
+<a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a>        <span class="n">scheduled_running</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">request</span><span class="p">,</span> <span class="n">num_new_tokens</span><span class="p">))</span>
+<a id="__codelineno-4-21" name="__codelineno-4-21" href="#__codelineno-4-21"></a>        <span class="n">token_budget</span> <span class="o">-=</span> <span class="n">num_new_tokens</span>
+<a id="__codelineno-4-22" name="__codelineno-4-22" href="#__codelineno-4-22"></a>
+<a id="__codelineno-4-23" name="__codelineno-4-23" href="#__codelineno-4-23"></a>    <span class="c1"># 2. waiting 补充：按 FCFS/priority 准入</span>
+<a id="__codelineno-4-24" name="__codelineno-4-24" href="#__codelineno-4-24"></a>    <span class="k">while</span> <span class="bp">self</span><span class="o">.</span><span class="n">waiting</span> <span class="ow">and</span> <span class="n">token_budget</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+<a id="__codelineno-4-25" name="__codelineno-4-25" href="#__codelineno-4-25"></a>        <span class="n">request</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">waiting</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+<a id="__codelineno-4-26" name="__codelineno-4-26" href="#__codelineno-4-26"></a>        <span class="n">num_new_tokens</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span>
+<a id="__codelineno-4-27" name="__codelineno-4-27" href="#__codelineno-4-27"></a>            <span class="n">request</span><span class="o">.</span><span class="n">num_prompt_tokens</span> <span class="o">-</span> <span class="n">request</span><span class="o">.</span><span class="n">num_computed_tokens</span><span class="p">,</span>
+<a id="__codelineno-4-28" name="__codelineno-4-28" href="#__codelineno-4-28"></a>            <span class="n">token_budget</span><span class="p">,</span>
+<a id="__codelineno-4-29" name="__codelineno-4-29" href="#__codelineno-4-29"></a>        <span class="p">)</span>
+<a id="__codelineno-4-30" name="__codelineno-4-30" href="#__codelineno-4-30"></a>        <span class="n">new_blocks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">kv_cache_manager</span><span class="o">.</span><span class="n">allocate_slots</span><span class="p">(</span>
+<a id="__codelineno-4-31" name="__codelineno-4-31" href="#__codelineno-4-31"></a>            <span class="n">request</span><span class="p">,</span> <span class="n">num_new_tokens</span>
+<a id="__codelineno-4-32" name="__codelineno-4-32" href="#__codelineno-4-32"></a>        <span class="p">)</span>
+<a id="__codelineno-4-33" name="__codelineno-4-33" href="#__codelineno-4-33"></a>        <span class="k">if</span> <span class="n">new_blocks</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+<a id="__codelineno-4-34" name="__codelineno-4-34" href="#__codelineno-4-34"></a>            <span class="k">break</span>
+<a id="__codelineno-4-35" name="__codelineno-4-35" href="#__codelineno-4-35"></a>
+<a id="__codelineno-4-36" name="__codelineno-4-36" href="#__codelineno-4-36"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">waiting</span><span class="o">.</span><span class="n">popleft</span><span class="p">()</span>
+<a id="__codelineno-4-37" name="__codelineno-4-37" href="#__codelineno-4-37"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">running</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">request</span><span class="p">)</span>
+<a id="__codelineno-4-38" name="__codelineno-4-38" href="#__codelineno-4-38"></a>        <span class="n">scheduled_new</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">request</span><span class="p">,</span> <span class="n">num_new_tokens</span><span class="p">))</span>
+<a id="__codelineno-4-39" name="__codelineno-4-39" href="#__codelineno-4-39"></a>        <span class="n">token_budget</span> <span class="o">-=</span> <span class="n">num_new_tokens</span>
+<a id="__codelineno-4-40" name="__codelineno-4-40" href="#__codelineno-4-40"></a>
+<a id="__codelineno-4-41" name="__codelineno-4-41" href="#__codelineno-4-41"></a>    <span class="k">return</span> <span class="n">SchedulerOutput</span><span class="p">(</span>
+<a id="__codelineno-4-42" name="__codelineno-4-42" href="#__codelineno-4-42"></a>        <span class="n">scheduled_new_reqs</span><span class="o">=</span><span class="n">scheduled_new</span><span class="p">,</span>
+<a id="__codelineno-4-43" name="__codelineno-4-43" href="#__codelineno-4-43"></a>        <span class="n">scheduled_running_reqs</span><span class="o">=</span><span class="n">scheduled_running</span><span class="p">,</span>
+<a id="__codelineno-4-44" name="__codelineno-4-44" href="#__codelineno-4-44"></a>        <span class="n">num_scheduled_tokens</span><span class="o">=</span><span class="p">{</span><span class="o">...</span><span class="p">},</span>
+<a id="__codelineno-4-45" name="__codelineno-4-45" href="#__codelineno-4-45"></a>        <span class="o">...</span>
+<a id="__codelineno-4-46" name="__codelineno-4-46" href="#__codelineno-4-46"></a>    <span class="p">)</span>
 </code></pre></div>
 <p>真实代码里还有：</p>
 <ul>
@@ -2095,33 +2123,33 @@
 <li><code>cache_salt</code> 如何进入哈希。</li>
 </ul>
 <h3 id="925-modelrunner">9.2.5 ModelRunner 的关键步骤<a class="headerlink" href="#925-modelrunner" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">execute_model</span><span class="p">(</span><span class="n">scheduler_output</span><span class="p">):</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="c1"># 1. 更新请求状态（token、块表）</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">_update_states</span><span class="p">(</span><span class="n">scheduler_output</span><span class="p">)</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>    <span class="c1"># 2. 构造输入张量</span>
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>    <span class="n">input_ids</span> <span class="o">=</span> <span class="p">[</span><span class="o">...</span><span class="p">]</span>          <span class="c1"># 本步所有 token</span>
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>    <span class="n">positions</span> <span class="o">=</span> <span class="p">[</span><span class="o">...</span><span class="p">]</span>          <span class="c1"># 每条序列的位置</span>
-<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>    <span class="n">slot_mapping</span> <span class="o">=</span> <span class="p">[</span><span class="o">...</span><span class="p">]</span>       <span class="c1"># token → KV 物理槽位</span>
-<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>    <span class="n">block_tables</span> <span class="o">=</span> <span class="p">[</span><span class="o">...</span><span class="p">]</span>       <span class="c1"># 每条序列的块表</span>
-<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a>
-<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>    <span class="c1"># 3. 构造 attention metadata</span>
-<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a>    <span class="n">attn_metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn_backend</span><span class="o">.</span><span class="n">make_metadata</span><span class="p">(</span><span class="o">...</span><span class="p">)</span>
-<a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a>
-<a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a>    <span class="c1"># 4. 前向</span>
-<a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a>    <span class="n">hidden</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">(</span><span class="n">input_ids</span><span class="p">,</span> <span class="n">positions</span><span class="p">,</span> <span class="n">attn_metadata</span><span class="p">)</span>
-<a id="__codelineno-6-16" name="__codelineno-6-16" href="#__codelineno-6-16"></a>
-<a id="__codelineno-6-17" name="__codelineno-6-17" href="#__codelineno-6-17"></a>    <span class="c1"># 5. 采样</span>
-<a id="__codelineno-6-18" name="__codelineno-6-18" href="#__codelineno-6-18"></a>    <span class="n">logits</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">compute_logits</span><span class="p">(</span><span class="n">hidden</span><span class="p">)</span>
-<a id="__codelineno-6-19" name="__codelineno-6-19" href="#__codelineno-6-19"></a>    <span class="n">sampled</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">sampler</span><span class="p">(</span><span class="n">logits</span><span class="p">,</span> <span class="n">sampling_metadata</span><span class="p">)</span>
-<a id="__codelineno-6-20" name="__codelineno-6-20" href="#__codelineno-6-20"></a>
-<a id="__codelineno-6-21" name="__codelineno-6-21" href="#__codelineno-6-21"></a>    <span class="k">return</span> <span class="n">sampled</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">execute_model</span><span class="p">(</span><span class="n">scheduler_output</span><span class="p">):</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="c1"># 1. 更新请求状态（token、块表）</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">_update_states</span><span class="p">(</span><span class="n">scheduler_output</span><span class="p">)</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>    <span class="c1"># 2. 构造输入张量</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>    <span class="n">input_ids</span> <span class="o">=</span> <span class="p">[</span><span class="o">...</span><span class="p">]</span>          <span class="c1"># 本步所有 token</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>    <span class="n">positions</span> <span class="o">=</span> <span class="p">[</span><span class="o">...</span><span class="p">]</span>          <span class="c1"># 每条序列的位置</span>
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>    <span class="n">slot_mapping</span> <span class="o">=</span> <span class="p">[</span><span class="o">...</span><span class="p">]</span>       <span class="c1"># token → KV 物理槽位</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>    <span class="n">block_tables</span> <span class="o">=</span> <span class="p">[</span><span class="o">...</span><span class="p">]</span>       <span class="c1"># 每条序列的块表</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>    <span class="c1"># 3. 构造 attention metadata</span>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>    <span class="n">attn_metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn_backend</span><span class="o">.</span><span class="n">make_metadata</span><span class="p">(</span><span class="o">...</span><span class="p">)</span>
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>
+<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>    <span class="c1"># 4. 前向</span>
+<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>    <span class="n">hidden</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">(</span><span class="n">input_ids</span><span class="p">,</span> <span class="n">positions</span><span class="p">,</span> <span class="n">attn_metadata</span><span class="p">)</span>
+<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>
+<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>    <span class="c1"># 5. 采样</span>
+<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>    <span class="n">logits</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">compute_logits</span><span class="p">(</span><span class="n">hidden</span><span class="p">)</span>
+<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>    <span class="n">sampled</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">sampler</span><span class="p">(</span><span class="n">logits</span><span class="p">,</span> <span class="n">sampling_metadata</span><span class="p">)</span>
+<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>
+<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>    <span class="k">return</span> <span class="n">sampled</span>
 </code></pre></div>
 <p><code>slot_mapping</code> 是理解 PagedAttention 的关键：它把每个 token 映射到 KV 池中的具体槽位，写入时用；<code>block_tables</code> 则用于读取历史 KV。</p>
 <p><strong>一个小例子</strong>。假设 <code>block_size = 4</code>，序列 A 的块表是 <code>[7, 3, 9]</code>，对应逻辑块 0、1、2：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>逻辑块 0 → 物理块 7：token 0～3
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>逻辑块 1 → 物理块 3：token 4～7
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>逻辑块 2 → 物理块 9：token 8～11（当前只用到 8、9）
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>逻辑块 0 → 物理块 7：token 0～3
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>逻辑块 1 → 物理块 3：token 4～7
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>逻辑块 2 → 物理块 9：token 8～11（当前只用到 8、9）
 </code></pre></div>
 <p>现在 decode 要写入位置 10 的新 token（也就是第 11 个 token）：</p>
 <div class="arithmatex">\[
@@ -2138,136 +2166,162 @@
 </blockquote>
 <hr />
 <h2 id="93-sglang">9.3 SGLang 的目录地图<a class="headerlink" href="#93-sglang" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>python/sglang/
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>├── srt/
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>│   ├── entrypoints/
-<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>│   │   ├── engine.py              # 离线 Engine
-<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>│   │   └── http_server.py         # OpenAI/原生 HTTP
-<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>│   ├── managers/
-<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>│   │   ├── scheduler.py           # 调度主循环
-<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>│   │   ├── schedule_batch.py      # Req / ScheduleBatch / PrefillAdder
-<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>│   │   ├── schedule_policy.py     # LPM/FCFS/DFS-weight
-<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>│   │   ├── tokenizer_manager.py   # 输入处理
-<a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>│   │   ├── detokenizer_manager.py # 增量 detokenize
-<a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a>│   │   └── tp_worker.py           # 每卡 Worker
-<a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a>│   ├── mem_cache/
-<a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a>│   │   ├── radix_cache.py         # RadixCache/TreeNode
-<a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a>│   │   ├── memory_pool.py         # TokenToKVPool/ReqToTokenPool
-<a id="__codelineno-8-16" name="__codelineno-8-16" href="#__codelineno-8-16"></a>│   │   └── unified_radix_cache.py # 统一 Radix 缓存/HiCache（0.5.23 路径）
-<a id="__codelineno-8-17" name="__codelineno-8-17" href="#__codelineno-8-17"></a>│   ├── model_executor/
-<a id="__codelineno-8-18" name="__codelineno-8-18" href="#__codelineno-8-18"></a>│   │   └── model_runner.py        # 输入构造/forward/采样
-<a id="__codelineno-8-19" name="__codelineno-8-19" href="#__codelineno-8-19"></a>│   ├── layers/
-<a id="__codelineno-8-20" name="__codelineno-8-20" href="#__codelineno-8-20"></a>│   │   └── attention/             # FlashInfer/FA3/FlashMLA
-<a id="__codelineno-8-21" name="__codelineno-8-21" href="#__codelineno-8-21"></a>│   ├── models/                    # 各模型实现
-<a id="__codelineno-8-22" name="__codelineno-8-22" href="#__codelineno-8-22"></a>│   ├── speculative/               # EAGLE/draft/MTP
-<a id="__codelineno-8-23" name="__codelineno-8-23" href="#__codelineno-8-23"></a>│   ├── disaggregation/            # PD 分离
-<a id="__codelineno-8-24" name="__codelineno-8-24" href="#__codelineno-8-24"></a>│   └── distributed/               # TP/DP/EP
-<a id="__codelineno-8-25" name="__codelineno-8-25" href="#__codelineno-8-25"></a>└── lang/                          # 前端 DSL
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>python/sglang/
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>├── srt/
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>│   ├── entrypoints/
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>│   │   ├── engine.py              # 离线 Engine
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>│   │   └── http_server.py         # OpenAI/原生 HTTP
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>│   ├── managers/
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>│   │   ├── scheduler.py           # 调度主循环
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a>│   │   ├── schedule_batch.py      # Req / ScheduleBatch / PrefillAdder
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a>│   │   ├── schedule_policy.py     # LPM/FCFS/DFS-weight
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a>│   │   ├── tokenizer_manager.py   # 输入处理
+<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a>│   │   ├── detokenizer_manager.py # 增量 detokenize
+<a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a>│   │   └── tp_worker.py           # 每卡 Worker
+<a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a>│   ├── mem_cache/
+<a id="__codelineno-7-14" name="__codelineno-7-14" href="#__codelineno-7-14"></a>│   │   ├── radix_cache.py         # RadixCache/TreeNode
+<a id="__codelineno-7-15" name="__codelineno-7-15" href="#__codelineno-7-15"></a>│   │   ├── memory_pool.py         # TokenToKVPool/ReqToTokenPool
+<a id="__codelineno-7-16" name="__codelineno-7-16" href="#__codelineno-7-16"></a>│   │   └── unified_radix_cache.py # 统一 Radix 缓存/HiCache（0.5.23 路径）
+<a id="__codelineno-7-17" name="__codelineno-7-17" href="#__codelineno-7-17"></a>│   ├── model_executor/
+<a id="__codelineno-7-18" name="__codelineno-7-18" href="#__codelineno-7-18"></a>│   │   └── model_runner.py        # 输入构造/forward/采样
+<a id="__codelineno-7-19" name="__codelineno-7-19" href="#__codelineno-7-19"></a>│   ├── layers/
+<a id="__codelineno-7-20" name="__codelineno-7-20" href="#__codelineno-7-20"></a>│   │   └── attention/             # FlashInfer/FA3/FlashMLA
+<a id="__codelineno-7-21" name="__codelineno-7-21" href="#__codelineno-7-21"></a>│   ├── models/                    # 各模型实现
+<a id="__codelineno-7-22" name="__codelineno-7-22" href="#__codelineno-7-22"></a>│   ├── speculative/               # EAGLE/draft/MTP
+<a id="__codelineno-7-23" name="__codelineno-7-23" href="#__codelineno-7-23"></a>│   ├── disaggregation/            # PD 分离
+<a id="__codelineno-7-24" name="__codelineno-7-24" href="#__codelineno-7-24"></a>│   └── distributed/               # TP/DP/EP
+<a id="__codelineno-7-25" name="__codelineno-7-25" href="#__codelineno-7-25"></a>└── lang/                          # 前端 DSL
 </code></pre></div>
 <h3 id="931">9.3.1 一次请求的调用链<a class="headerlink" href="#931" title="Permanent link">&para;</a></h3>
 <p>完整调用链如图 9-2 所示：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>POST /v1/chat/completions
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>  │
-<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>  ▼
-<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>srt/entrypoints/http_server.py
-<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>  │  解析 OpenAI 请求
-<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>  ▼
-<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a>TokenizerManager.generate_request()
-<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a>  │  tokenize、chat template、多模态预处理
-<a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a>  ▼
-<a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a>Scheduler（TP rank 0）
-<a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a>  │  event_loop_overlap / event_loop_normal
-<a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a>  ▼
-<a id="__codelineno-9-13" name="__codelineno-9-13" href="#__codelineno-9-13"></a>get_next_batch_to_run()
-<a id="__codelineno-9-14" name="__codelineno-9-14" href="#__codelineno-9-14"></a>  │  - 处理 running batch
-<a id="__codelineno-9-15" name="__codelineno-9-15" href="#__codelineno-9-15"></a>  │  - 对 waiting 做 match_prefix
-<a id="__codelineno-9-16" name="__codelineno-9-16" href="#__codelineno-9-16"></a>  │  - 按调度策略排序（默认 FCFS；可选 LPM/DFS-weight）
-<a id="__codelineno-9-17" name="__codelineno-9-17" href="#__codelineno-9-17"></a>  │  - PrefillAdder 组批
-<a id="__codelineno-9-18" name="__codelineno-9-18" href="#__codelineno-9-18"></a>  ▼
-<a id="__codelineno-9-19" name="__codelineno-9-19" href="#__codelineno-9-19"></a>ScheduleBatch
-<a id="__codelineno-9-20" name="__codelineno-9-20" href="#__codelineno-9-20"></a>  │  包含 reqs、seq_lens、KV 索引、采样参数
-<a id="__codelineno-9-21" name="__codelineno-9-21" href="#__codelineno-9-21"></a>  ▼
-<a id="__codelineno-9-22" name="__codelineno-9-22" href="#__codelineno-9-22"></a>TPWorker.forward_batch_generation()
-<a id="__codelineno-9-23" name="__codelineno-9-23" href="#__codelineno-9-23"></a>  │
-<a id="__codelineno-9-24" name="__codelineno-9-24" href="#__codelineno-9-24"></a>  ▼
-<a id="__codelineno-9-25" name="__codelineno-9-25" href="#__codelineno-9-25"></a>ModelRunner.forward()
-<a id="__codelineno-9-26" name="__codelineno-9-26" href="#__codelineno-9-26"></a>  │  构造 input_ids/positions/out_cache_loc
-<a id="__codelineno-9-27" name="__codelineno-9-27" href="#__codelineno-9-27"></a>  │  调用 attention backend
-<a id="__codelineno-9-28" name="__codelineno-9-28" href="#__codelineno-9-28"></a>  ▼
-<a id="__codelineno-9-29" name="__codelineno-9-29" href="#__codelineno-9-29"></a>Model.forward() → AttentionBackend → Sampler
-<a id="__codelineno-9-30" name="__codelineno-9-30" href="#__codelineno-9-30"></a>  │
-<a id="__codelineno-9-31" name="__codelineno-9-31" href="#__codelineno-9-31"></a>  ▼
-<a id="__codelineno-9-32" name="__codelineno-9-32" href="#__codelineno-9-32"></a>process_batch_result()
-<a id="__codelineno-9-33" name="__codelineno-9-33" href="#__codelineno-9-33"></a>  │  追加 token、判断停止、更新 radix cache
-<a id="__codelineno-9-34" name="__codelineno-9-34" href="#__codelineno-9-34"></a>  ▼
-<a id="__codelineno-9-35" name="__codelineno-9-35" href="#__codelineno-9-35"></a>DetokenizerManager
-<a id="__codelineno-9-36" name="__codelineno-9-36" href="#__codelineno-9-36"></a>  │  增量 detokenize
-<a id="__codelineno-9-37" name="__codelineno-9-37" href="#__codelineno-9-37"></a>  ▼
-<a id="__codelineno-9-38" name="__codelineno-9-38" href="#__codelineno-9-38"></a>流式返回
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 730" role="img" aria-labelledby="fig-9-2-title fig-9-2-desc">
+<title id="fig-9-2-title">SGLang 一次请求的完整调用链</title>
+<desc id="fig-9-2-desc">从 HTTP 入口、TokenizerManager、Scheduler、TPWorker，到 ModelRunner、process_batch_result 和 DetokenizerManager。</desc>
+<rect x="40" y="30" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="56" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">POST /v1/chat/completions</text>
+<text x="560" y="46" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">OpenAI 兼容入口</tspan></text>
+<rect x="40" y="88" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="114" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">srt/entrypoints/http_server.py</text>
+<text x="560" y="104" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">解析 OpenAI 请求</tspan></text>
+<path d="M 290 72 L 290 86" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 86 L 287.5 80.0 L 292.5 80.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="146" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="172" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">TokenizerManager.generate_request()</text>
+<text x="560" y="162" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">tokenize、chat template、多模态预处理</tspan></text>
+<path d="M 290 130 L 290 144" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 144 L 287.5 138.0 L 292.5 138.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="204" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="230" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Scheduler（TP rank 0）</text>
+<text x="560" y="220" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">event_loop_overlap / event_loop_normal</tspan></text>
+<path d="M 290 188 L 290 202" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 202 L 287.5 196.0 L 292.5 196.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="262" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="288" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">get_next_batch_to_run()</text>
+<text x="560" y="278" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">running 优先；waiting 做 match_prefix</tspan></text>
+<path d="M 290 246 L 290 260" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 260 L 287.5 254.0 L 292.5 254.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="320" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="346" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">ScheduleBatch</text>
+<text x="560" y="336" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">包含 reqs、seq_lens、KV 索引、采样参数</tspan></text>
+<path d="M 290 304 L 290 318" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 318 L 287.5 312.0 L 292.5 312.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="378" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="404" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">TPWorker.forward_batch_generation()</text>
+<text x="560" y="394" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">构造输入并执行</tspan></text>
+<path d="M 290 362 L 290 376" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 376 L 287.5 370.0 L 292.5 370.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="436" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="462" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">ModelRunner.forward()</text>
+<text x="560" y="452" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">构造 input_ids / positions / out_cache_loc</tspan></text>
+<path d="M 290 420 L 290 434" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 434 L 287.5 428.0 L 292.5 428.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="494" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="520" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Model.forward() → AttentionBackend → Sampler</text>
+<text x="560" y="510" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">前向 → 注意力 → 采样</tspan></text>
+<path d="M 290 478 L 290 492" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 492 L 287.5 486.0 L 292.5 486.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="552" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="578" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">process_batch_result()</text>
+<text x="560" y="568" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">追加 token、判断停止、更新 radix cache</tspan></text>
+<path d="M 290 536 L 290 550" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 550 L 287.5 544.0 L 292.5 544.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="610" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="636" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">DetokenizerManager</text>
+<text x="560" y="626" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">增量 detokenize</tspan></text>
+<path d="M 290 594 L 290 608" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 608 L 287.5 602.0 L 292.5 602.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="668" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="694" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">流式返回</text>
+<text x="560" y="684" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">SSE 流式返回</tspan></text>
+<path d="M 290 652 L 290 666" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 666 L 287.5 660.0 L 292.5 660.0 Z" fill="var(--dg-line)"/>
+</svg>
+</figure>
+
 <p><em>图 9-2　SGLang 一次请求的完整调用链</em></p>
 <h3 id="932">9.3.2 关键数据结构<a class="headerlink" href="#932" title="Permanent link">&para;</a></h3>
 <p><strong>Req</strong>（<code>schedule_batch.py</code>）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">Req</span><span class="p">:</span>
-<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>    <span class="n">rid</span><span class="p">:</span> <span class="nb">str</span>
-<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>    <span class="n">origin_input_ids</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
-<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>    <span class="n">output_ids</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
-<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>    <span class="n">prefix_indices</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span>   <span class="c1"># 命中的 KV 索引</span>
-<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a>    <span class="n">prefix_len</span><span class="p">:</span> <span class="nb">int</span>                       <span class="c1"># 命中长度</span>
-<a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a>    <span class="n">kv_committed_len</span><span class="p">:</span> <span class="nb">int</span>                 <span class="c1"># 已写入 KV 的长度</span>
-<a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a>    <span class="n">finished</span><span class="p">:</span> <span class="nb">bool</span>
-<a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a>    <span class="o">...</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">Req</span><span class="p">:</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>    <span class="n">rid</span><span class="p">:</span> <span class="nb">str</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>    <span class="n">origin_input_ids</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>    <span class="n">output_ids</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>    <span class="n">prefix_indices</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span>   <span class="c1"># 命中的 KV 索引</span>
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>    <span class="n">prefix_len</span><span class="p">:</span> <span class="nb">int</span>                       <span class="c1"># 命中长度</span>
+<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>    <span class="n">kv_committed_len</span><span class="p">:</span> <span class="nb">int</span>                 <span class="c1"># 已写入 KV 的长度</span>
+<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>    <span class="n">finished</span><span class="p">:</span> <span class="nb">bool</span>
+<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>    <span class="o">...</span>
 </code></pre></div>
 <p><strong>TreeNode</strong>（<code>radix_cache.py</code>）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">TreeNode</span><span class="p">:</span>
-<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>    <span class="n">key</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>              <span class="c1"># 边上的 token 序列</span>
-<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>    <span class="n">value</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span>  <span class="c1"># KV 池索引</span>
-<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>    <span class="n">children</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">TreeNode</span><span class="p">]</span>
-<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>    <span class="n">parent</span><span class="p">:</span> <span class="n">TreeNode</span>
-<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a>    <span class="n">lock_ref</span><span class="p">:</span> <span class="nb">int</span>               <span class="c1"># 旧版可能叫 ref_counter</span>
-<a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a>    <span class="n">last_access_time</span><span class="p">:</span> <span class="nb">float</span>
-<a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a>    <span class="n">hash_value</span><span class="p">:</span> <span class="nb">int</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">TreeNode</span><span class="p">:</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>    <span class="n">key</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>              <span class="c1"># 边上的 token 序列</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>    <span class="n">value</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span>  <span class="c1"># KV 池索引</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>    <span class="n">children</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">TreeNode</span><span class="p">]</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>    <span class="n">parent</span><span class="p">:</span> <span class="n">TreeNode</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>    <span class="n">lock_ref</span><span class="p">:</span> <span class="nb">int</span>               <span class="c1"># 旧版可能叫 ref_counter</span>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a>    <span class="n">last_access_time</span><span class="p">:</span> <span class="nb">float</span>
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a>    <span class="n">hash_value</span><span class="p">:</span> <span class="nb">int</span>
 </code></pre></div>
 <p><strong>ScheduleBatch</strong>：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">ScheduleBatch</span><span class="p">:</span>
-<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>    <span class="n">reqs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Req</span><span class="p">]</span>
-<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>    <span class="n">seq_lens</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
-<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a>    <span class="n">out_cache_loc</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>    <span class="c1"># 本步新 token 的 KV 槽位</span>
-<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>    <span class="n">prefix_lens</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
-<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>    <span class="n">sampling_params</span><span class="p">:</span> <span class="o">...</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">ScheduleBatch</span><span class="p">:</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>    <span class="n">reqs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Req</span><span class="p">]</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>    <span class="n">seq_lens</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>    <span class="n">out_cache_loc</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>    <span class="c1"># 本步新 token 的 KV 槽位</span>
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>    <span class="n">prefix_lens</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a>    <span class="n">sampling_params</span><span class="p">:</span> <span class="o">...</span>
 </code></pre></div>
 <h3 id="933">9.3.3 调度器伪代码<a class="headerlink" href="#933" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">event_loop_overlap</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>    <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
-<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>        <span class="c1"># 1. 处理上一步的结果（与当前 GPU 计算重叠）</span>
-<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">process_batch_result</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">running_batch</span><span class="p">)</span>
-<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a>
-<a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a>        <span class="c1"># 2. 调度下一步</span>
-<a id="__codelineno-13-7" name="__codelineno-13-7" href="#__codelineno-13-7"></a>        <span class="n">batch</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_next_batch_to_run</span><span class="p">()</span>
-<a id="__codelineno-13-8" name="__codelineno-13-8" href="#__codelineno-13-8"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">running_batch</span> <span class="o">=</span> <span class="n">batch</span>
-<a id="__codelineno-13-9" name="__codelineno-13-9" href="#__codelineno-13-9"></a>
-<a id="__codelineno-13-10" name="__codelineno-13-10" href="#__codelineno-13-10"></a>        <span class="c1"># 3. 启动 GPU 前向（异步）</span>
-<a id="__codelineno-13-11" name="__codelineno-13-11" href="#__codelineno-13-11"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">run_batch</span><span class="p">(</span><span class="n">batch</span><span class="p">)</span>
-<a id="__codelineno-13-12" name="__codelineno-13-12" href="#__codelineno-13-12"></a>
-<a id="__codelineno-13-13" name="__codelineno-13-13" href="#__codelineno-13-13"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_next_batch_to_run</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<a id="__codelineno-13-14" name="__codelineno-13-14" href="#__codelineno-13-14"></a>    <span class="c1"># 优先处理 running</span>
-<a id="__codelineno-13-15" name="__codelineno-13-15" href="#__codelineno-13-15"></a>    <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">running_batch</span><span class="p">:</span>
-<a id="__codelineno-13-16" name="__codelineno-13-16" href="#__codelineno-13-16"></a>        <span class="o">...</span>
-<a id="__codelineno-13-17" name="__codelineno-13-17" href="#__codelineno-13-17"></a>
-<a id="__codelineno-13-18" name="__codelineno-13-18" href="#__codelineno-13-18"></a>    <span class="c1"># 再处理 waiting：match_prefix + 按策略排序（默认 FCFS）</span>
-<a id="__codelineno-13-19" name="__codelineno-13-19" href="#__codelineno-13-19"></a>    <span class="n">new_batch</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_new_batch_prefill</span><span class="p">()</span>
-<a id="__codelineno-13-20" name="__codelineno-13-20" href="#__codelineno-13-20"></a>    <span class="k">return</span> <span class="n">new_batch</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">running_batch</span>
-<a id="__codelineno-13-21" name="__codelineno-13-21" href="#__codelineno-13-21"></a>
-<a id="__codelineno-13-22" name="__codelineno-13-22" href="#__codelineno-13-22"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_new_batch_prefill</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<a id="__codelineno-13-23" name="__codelineno-13-23" href="#__codelineno-13-23"></a>    <span class="n">adder</span> <span class="o">=</span> <span class="n">PrefillAdder</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">max_prefill_tokens</span><span class="p">,</span> <span class="o">...</span><span class="p">)</span>
-<a id="__codelineno-13-24" name="__codelineno-13-24" href="#__codelineno-13-24"></a>    <span class="k">for</span> <span class="n">req</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">waiting_queue</span><span class="p">:</span>
-<a id="__codelineno-13-25" name="__codelineno-13-25" href="#__codelineno-13-25"></a>        <span class="c1"># 先 match_prefix，得到 prefix_indices/prefix_len</span>
-<a id="__codelineno-13-26" name="__codelineno-13-26" href="#__codelineno-13-26"></a>        <span class="n">req</span><span class="o">.</span><span class="n">prefix_indices</span><span class="p">,</span> <span class="n">req</span><span class="o">.</span><span class="n">prefix_len</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">tree_cache</span><span class="o">.</span><span class="n">match_prefix</span><span class="p">(</span><span class="n">req</span><span class="p">)</span>
-<a id="__codelineno-13-27" name="__codelineno-13-27" href="#__codelineno-13-27"></a>        <span class="c1"># 若启用 LPM/DFS-weight，按匹配长度排序；默认 FCFS 按到达顺序</span>
-<a id="__codelineno-13-28" name="__codelineno-13-28" href="#__codelineno-13-28"></a>        <span class="o">...</span>
-<a id="__codelineno-13-29" name="__codelineno-13-29" href="#__codelineno-13-29"></a>        <span class="k">if</span> <span class="n">adder</span><span class="o">.</span><span class="n">can_add</span><span class="p">(</span><span class="n">req</span><span class="p">):</span>
-<a id="__codelineno-13-30" name="__codelineno-13-30" href="#__codelineno-13-30"></a>            <span class="n">adder</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">req</span><span class="p">)</span>
-<a id="__codelineno-13-31" name="__codelineno-13-31" href="#__codelineno-13-31"></a>    <span class="k">return</span> <span class="n">adder</span><span class="o">.</span><span class="n">finalize</span><span class="p">()</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">event_loop_overlap</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>    <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>        <span class="c1"># 1. 处理上一步的结果（与当前 GPU 计算重叠）</span>
+<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">process_batch_result</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">running_batch</span><span class="p">)</span>
+<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>
+<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a>        <span class="c1"># 2. 调度下一步</span>
+<a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a>        <span class="n">batch</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_next_batch_to_run</span><span class="p">()</span>
+<a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">running_batch</span> <span class="o">=</span> <span class="n">batch</span>
+<a id="__codelineno-11-9" name="__codelineno-11-9" href="#__codelineno-11-9"></a>
+<a id="__codelineno-11-10" name="__codelineno-11-10" href="#__codelineno-11-10"></a>        <span class="c1"># 3. 启动 GPU 前向（异步）</span>
+<a id="__codelineno-11-11" name="__codelineno-11-11" href="#__codelineno-11-11"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">run_batch</span><span class="p">(</span><span class="n">batch</span><span class="p">)</span>
+<a id="__codelineno-11-12" name="__codelineno-11-12" href="#__codelineno-11-12"></a>
+<a id="__codelineno-11-13" name="__codelineno-11-13" href="#__codelineno-11-13"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_next_batch_to_run</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<a id="__codelineno-11-14" name="__codelineno-11-14" href="#__codelineno-11-14"></a>    <span class="c1"># 优先处理 running</span>
+<a id="__codelineno-11-15" name="__codelineno-11-15" href="#__codelineno-11-15"></a>    <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">running_batch</span><span class="p">:</span>
+<a id="__codelineno-11-16" name="__codelineno-11-16" href="#__codelineno-11-16"></a>        <span class="o">...</span>
+<a id="__codelineno-11-17" name="__codelineno-11-17" href="#__codelineno-11-17"></a>
+<a id="__codelineno-11-18" name="__codelineno-11-18" href="#__codelineno-11-18"></a>    <span class="c1"># 再处理 waiting：match_prefix + 按策略排序（默认 FCFS）</span>
+<a id="__codelineno-11-19" name="__codelineno-11-19" href="#__codelineno-11-19"></a>    <span class="n">new_batch</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_new_batch_prefill</span><span class="p">()</span>
+<a id="__codelineno-11-20" name="__codelineno-11-20" href="#__codelineno-11-20"></a>    <span class="k">return</span> <span class="n">new_batch</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">running_batch</span>
+<a id="__codelineno-11-21" name="__codelineno-11-21" href="#__codelineno-11-21"></a>
+<a id="__codelineno-11-22" name="__codelineno-11-22" href="#__codelineno-11-22"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_new_batch_prefill</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<a id="__codelineno-11-23" name="__codelineno-11-23" href="#__codelineno-11-23"></a>    <span class="n">adder</span> <span class="o">=</span> <span class="n">PrefillAdder</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">max_prefill_tokens</span><span class="p">,</span> <span class="o">...</span><span class="p">)</span>
+<a id="__codelineno-11-24" name="__codelineno-11-24" href="#__codelineno-11-24"></a>    <span class="k">for</span> <span class="n">req</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">waiting_queue</span><span class="p">:</span>
+<a id="__codelineno-11-25" name="__codelineno-11-25" href="#__codelineno-11-25"></a>        <span class="c1"># 先 match_prefix，得到 prefix_indices/prefix_len</span>
+<a id="__codelineno-11-26" name="__codelineno-11-26" href="#__codelineno-11-26"></a>        <span class="n">req</span><span class="o">.</span><span class="n">prefix_indices</span><span class="p">,</span> <span class="n">req</span><span class="o">.</span><span class="n">prefix_len</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">tree_cache</span><span class="o">.</span><span class="n">match_prefix</span><span class="p">(</span><span class="n">req</span><span class="p">)</span>
+<a id="__codelineno-11-27" name="__codelineno-11-27" href="#__codelineno-11-27"></a>        <span class="c1"># 若启用 LPM/DFS-weight，按匹配长度排序；默认 FCFS 按到达顺序</span>
+<a id="__codelineno-11-28" name="__codelineno-11-28" href="#__codelineno-11-28"></a>        <span class="o">...</span>
+<a id="__codelineno-11-29" name="__codelineno-11-29" href="#__codelineno-11-29"></a>        <span class="k">if</span> <span class="n">adder</span><span class="o">.</span><span class="n">can_add</span><span class="p">(</span><span class="n">req</span><span class="p">):</span>
+<a id="__codelineno-11-30" name="__codelineno-11-30" href="#__codelineno-11-30"></a>            <span class="n">adder</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">req</span><span class="p">)</span>
+<a id="__codelineno-11-31" name="__codelineno-11-31" href="#__codelineno-11-31"></a>    <span class="k">return</span> <span class="n">adder</span><span class="o">.</span><span class="n">finalize</span><span class="p">()</span>
 </code></pre></div>
 <p>真实实现里，FCFS/LPM 等排序在 <code>schedule_policy.py</code> 中完成；<code>PrefillAdder</code> 负责 chunk 切分、token budget、KV 分配与多模态输入。</p>
 <h3 id="934-radixcache">9.3.4 RadixCache 的关键函数<a class="headerlink" href="#934-radixcache" title="Permanent link">&para;</a></h3>
@@ -2313,28 +2367,28 @@
 <li>树节点与 <code>TokenToKVPool</code> 的索引如何对应。</li>
 </ul>
 <h3 id="935-modelrunner">9.3.5 ModelRunner 的关键步骤<a class="headerlink" href="#935-modelrunner" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">batch</span><span class="p">):</span>
-<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>    <span class="c1"># 1. 构造输入</span>
-<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>    <span class="n">input_ids</span> <span class="o">=</span> <span class="n">batch</span><span class="o">.</span><span class="n">input_ids</span>
-<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a>    <span class="n">positions</span> <span class="o">=</span> <span class="n">batch</span><span class="o">.</span><span class="n">positions</span>
-<a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a>    <span class="n">out_cache_loc</span> <span class="o">=</span> <span class="n">batch</span><span class="o">.</span><span class="n">out_cache_loc</span>   <span class="c1"># 本步写入的 KV 槽位</span>
-<a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a>
-<a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a>    <span class="c1"># 2. attention metadata</span>
-<a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a>    <span class="n">attn_metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn_backend</span><span class="o">.</span><span class="n">make_metadata</span><span class="p">(</span>
-<a id="__codelineno-14-9" name="__codelineno-14-9" href="#__codelineno-14-9"></a>        <span class="n">req_pool_indices</span><span class="o">=</span><span class="n">batch</span><span class="o">.</span><span class="n">req_pool_indices</span><span class="p">,</span>
-<a id="__codelineno-14-10" name="__codelineno-14-10" href="#__codelineno-14-10"></a>        <span class="n">seq_lens</span><span class="o">=</span><span class="n">batch</span><span class="o">.</span><span class="n">seq_lens</span><span class="p">,</span>
-<a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a>        <span class="n">prefix_lens</span><span class="o">=</span><span class="n">batch</span><span class="o">.</span><span class="n">prefix_lens</span><span class="p">,</span>
-<a id="__codelineno-14-12" name="__codelineno-14-12" href="#__codelineno-14-12"></a>        <span class="o">...</span>
-<a id="__codelineno-14-13" name="__codelineno-14-13" href="#__codelineno-14-13"></a>    <span class="p">)</span>
-<a id="__codelineno-14-14" name="__codelineno-14-14" href="#__codelineno-14-14"></a>
-<a id="__codelineno-14-15" name="__codelineno-14-15" href="#__codelineno-14-15"></a>    <span class="c1"># 3. 前向</span>
-<a id="__codelineno-14-16" name="__codelineno-14-16" href="#__codelineno-14-16"></a>    <span class="n">hidden</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">(</span><span class="n">input_ids</span><span class="p">,</span> <span class="n">positions</span><span class="p">,</span> <span class="n">forward_batch</span><span class="p">)</span>
-<a id="__codelineno-14-17" name="__codelineno-14-17" href="#__codelineno-14-17"></a>
-<a id="__codelineno-14-18" name="__codelineno-14-18" href="#__codelineno-14-18"></a>    <span class="c1"># 4. 采样</span>
-<a id="__codelineno-14-19" name="__codelineno-14-19" href="#__codelineno-14-19"></a>    <span class="n">logits</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">compute_logits</span><span class="p">(</span><span class="n">hidden</span><span class="p">)</span>
-<a id="__codelineno-14-20" name="__codelineno-14-20" href="#__codelineno-14-20"></a>    <span class="n">next_token_ids</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">sampler</span><span class="p">(</span><span class="n">logits</span><span class="p">,</span> <span class="n">batch</span><span class="o">.</span><span class="n">sampling_params</span><span class="p">)</span>
-<a id="__codelineno-14-21" name="__codelineno-14-21" href="#__codelineno-14-21"></a>
-<a id="__codelineno-14-22" name="__codelineno-14-22" href="#__codelineno-14-22"></a>    <span class="k">return</span> <span class="n">next_token_ids</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">batch</span><span class="p">):</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>    <span class="c1"># 1. 构造输入</span>
+<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>    <span class="n">input_ids</span> <span class="o">=</span> <span class="n">batch</span><span class="o">.</span><span class="n">input_ids</span>
+<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a>    <span class="n">positions</span> <span class="o">=</span> <span class="n">batch</span><span class="o">.</span><span class="n">positions</span>
+<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>    <span class="n">out_cache_loc</span> <span class="o">=</span> <span class="n">batch</span><span class="o">.</span><span class="n">out_cache_loc</span>   <span class="c1"># 本步写入的 KV 槽位</span>
+<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>
+<a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a>    <span class="c1"># 2. attention metadata</span>
+<a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a>    <span class="n">attn_metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">attn_backend</span><span class="o">.</span><span class="n">make_metadata</span><span class="p">(</span>
+<a id="__codelineno-12-9" name="__codelineno-12-9" href="#__codelineno-12-9"></a>        <span class="n">req_pool_indices</span><span class="o">=</span><span class="n">batch</span><span class="o">.</span><span class="n">req_pool_indices</span><span class="p">,</span>
+<a id="__codelineno-12-10" name="__codelineno-12-10" href="#__codelineno-12-10"></a>        <span class="n">seq_lens</span><span class="o">=</span><span class="n">batch</span><span class="o">.</span><span class="n">seq_lens</span><span class="p">,</span>
+<a id="__codelineno-12-11" name="__codelineno-12-11" href="#__codelineno-12-11"></a>        <span class="n">prefix_lens</span><span class="o">=</span><span class="n">batch</span><span class="o">.</span><span class="n">prefix_lens</span><span class="p">,</span>
+<a id="__codelineno-12-12" name="__codelineno-12-12" href="#__codelineno-12-12"></a>        <span class="o">...</span>
+<a id="__codelineno-12-13" name="__codelineno-12-13" href="#__codelineno-12-13"></a>    <span class="p">)</span>
+<a id="__codelineno-12-14" name="__codelineno-12-14" href="#__codelineno-12-14"></a>
+<a id="__codelineno-12-15" name="__codelineno-12-15" href="#__codelineno-12-15"></a>    <span class="c1"># 3. 前向</span>
+<a id="__codelineno-12-16" name="__codelineno-12-16" href="#__codelineno-12-16"></a>    <span class="n">hidden</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">(</span><span class="n">input_ids</span><span class="p">,</span> <span class="n">positions</span><span class="p">,</span> <span class="n">forward_batch</span><span class="p">)</span>
+<a id="__codelineno-12-17" name="__codelineno-12-17" href="#__codelineno-12-17"></a>
+<a id="__codelineno-12-18" name="__codelineno-12-18" href="#__codelineno-12-18"></a>    <span class="c1"># 4. 采样</span>
+<a id="__codelineno-12-19" name="__codelineno-12-19" href="#__codelineno-12-19"></a>    <span class="n">logits</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">compute_logits</span><span class="p">(</span><span class="n">hidden</span><span class="p">)</span>
+<a id="__codelineno-12-20" name="__codelineno-12-20" href="#__codelineno-12-20"></a>    <span class="n">next_token_ids</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">sampler</span><span class="p">(</span><span class="n">logits</span><span class="p">,</span> <span class="n">batch</span><span class="o">.</span><span class="n">sampling_params</span><span class="p">)</span>
+<a id="__codelineno-12-21" name="__codelineno-12-21" href="#__codelineno-12-21"></a>
+<a id="__codelineno-12-22" name="__codelineno-12-22" href="#__codelineno-12-22"></a>    <span class="k">return</span> <span class="n">next_token_ids</span>
 </code></pre></div>
 <p>与 vLLM 的 <code>slot_mapping</code> 类似，SGLang 用 <code>out_cache_loc</code> 表示“本步新 token 的 KV 写到哪里”；历史 KV 通过 <code>req_pool_indices</code>、<code>seq_lens</code> 和 radix 索引访问。</p>
 <hr />
@@ -2424,11 +2478,11 @@
 <h2 id="95">9.5 调试与追踪技巧<a class="headerlink" href="#95" title="Permanent link">&para;</a></h2>
 <h3 id="951">9.5.1 先关掉“优化黑盒”<a class="headerlink" href="#951" title="Permanent link">&para;</a></h3>
 <p>排查正确性问题时，先把优化关掉：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c1"># vLLM</span>
-<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </span>--enforce-eager
-<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>
-<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="c1"># SGLang（0.5.23 起分阶段关闭；旧版为 --disable-cuda-graph）</span>
-<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span>...<span class="w"> </span>--disable-decode-cuda-graph<span class="w"> </span>--disable-prefill-cuda-graph<span class="w"> </span>--disable-overlap-schedule
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c1"># vLLM</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </span>--enforce-eager
+<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>
+<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="c1"># SGLang（0.5.23 起分阶段关闭；旧版为 --disable-cuda-graph）</span>
+<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span>...<span class="w"> </span>--disable-decode-cuda-graph<span class="w"> </span>--disable-prefill-cuda-graph<span class="w"> </span>--disable-overlap-schedule
 </code></pre></div>
 <p>如果关闭后问题消失，说明问题在 CUDA Graph/重叠调度/编译路径；再逐个打开定位。</p>
 <h3 id="952">9.5.2 单进程调试<a class="headerlink" href="#952" title="Permanent link">&para;</a></h3>
@@ -2440,7 +2494,7 @@
 <p>单进程模式下，Python 断点/日志能覆盖完整调用链。</p>
 <h3 id="953-request_id">9.5.3 用 request_id 追踪<a class="headerlink" href="#953-request_id" title="Permanent link">&para;</a></h3>
 <p>在日志中过滤同一个 <code>request_id</code>：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>grep<span class="w"> </span><span class="s2">"req-123"</span><span class="w"> </span>server.log
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>grep<span class="w"> </span><span class="s2">"req-123"</span><span class="w"> </span>server.log
 </code></pre></div>
 <p>关注：</p>
 <ul>
@@ -2452,11 +2506,11 @@
 <li>何时结束、缓存是否插入。</li>
 </ul>
 <h3 id="954-cpugpu-profiler">9.5.4 CPU/GPU profiler<a class="headerlink" href="#954-cpugpu-profiler" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># CPU 热点：看 Python 调度、tokenize、detokenize 占比</span>
-<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>py-spy<span class="w"> </span>record<span class="w"> </span>-o<span class="w"> </span>profile.svg<span class="w"> </span>--pid<span class="w"> </span>&lt;pid&gt;
-<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
-<a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="c1"># GPU：kernel 时间线、通信、空洞（NVIDIA Nsight Systems）</span>
-<a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a>nsys<span class="w"> </span>profile<span class="w"> </span>-o<span class="w"> </span>trace<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span>...
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c1"># CPU 热点：看 Python 调度、tokenize、detokenize 占比</span>
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>py-spy<span class="w"> </span>record<span class="w"> </span>-o<span class="w"> </span>profile.svg<span class="w"> </span>--pid<span class="w"> </span>&lt;pid&gt;
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>
+<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="c1"># GPU：kernel 时间线、通信、空洞（NVIDIA Nsight Systems）</span>
+<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>nsys<span class="w"> </span>profile<span class="w"> </span>-o<span class="w"> </span>trace<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span>...
 </code></pre></div>
 <p>重点看：</p>
 <ul>
@@ -2529,7 +2583,7 @@
 <li>测试是读源码的捷径，尤其是调度器与前缀缓存的边界测试。</li>
 </ul>
 <blockquote>
-<p><strong>用大白话再说一遍</strong>：读源码像追一份卷子的流转单：你不需要认识每个部门，只要拿着一个卷号（request_id），看它从“接卷”到“交卷”经过哪些环节。每到一个环节，问“谁交给我的、我交给谁、我改了什么状态”，一条调用链就清楚了。</p>
+<p><strong>本章要点</strong>：读源码时用 <code>request_id</code> 串起调用链：从 API 入口到 Scheduler、KV 管理、ModelRunner、输出处理，逐段确认“谁调用谁、状态如何变化、资源何时释放”。</p>
 </blockquote>
 <hr />
 <h2 id="_1">思考题<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h2>

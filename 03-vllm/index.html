@@ -612,7 +612,7 @@
   <a href="#30-pagedattention" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3.0 先用活页草稿纸类比理解 PagedAttention
+        3.0 PagedAttention 要解决的问题
       
     </span>
   </a>
@@ -1604,7 +1604,7 @@
   <a href="#30-pagedattention" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3.0 先用活页草稿纸类比理解 PagedAttention
+        3.0 PagedAttention 要解决的问题
       
     </span>
   </a>
@@ -2116,62 +2116,15 @@
 <h1 id="3-vllm-pagedattention">第 3 章 vLLM：以 PagedAttention 为核心的通用推理引擎<a class="headerlink" href="#3-vllm-pagedattention" title="Permanent link">&para;</a></h1>
 <blockquote>
 <p><strong>本章目标</strong>：理解 vLLM 的核心数据结构（块表）、前缀缓存（块哈希）、调度器（token budget + chunked prefill）以及 V1 引擎的进程架构。读完后，你应该能画出一次请求在 vLLM 内部的完整路径。</p>
-<p><strong>先修知识</strong>：<a href="../01-foundations/">第 1 章</a> 的 KV Cache 公式、<a href="../02-engine-architecture/">第 2 章</a> 的分页思想。如果忘了“块表”，本章 3.0 节会用活页草稿纸类比重新讲。</p>
+<p><strong>先修知识</strong>：<a href="../01-foundations/">第 1 章</a> 的 KV Cache 公式、<a href="../02-engine-architecture/">第 2 章</a> 的分页思想。如果忘了“块表”，本章 3.3 节会从块与块表讲起。</p>
 <p><strong>一句话概括</strong>：vLLM 把 KV Cache 切成固定大小的块，用一张“块表”把逻辑位置翻译成物理位置，从而实现按需分配、共享和前缀复用。</p>
-<p><strong>给零基础同学</strong>：本章的关键不是背参数，而是理解“块表”和“块哈希”两个数据结构。看到 <code>block_table</code>、<code>slot_mapping</code> 时，回到 3.0 节的活页草稿纸类比。</p>
+<p><strong>给零基础同学</strong>：本章的关键不是背参数，而是理解“块表”和“块哈希”两个数据结构。看到 <code>block_table</code>、<code>slot_mapping</code> 时，回到 3.3 节的块与块表。</p>
 <p><strong>版本与来源</strong>：本章的默认值与源码路径按 <strong>vLLM 0.34.0</strong> 核对（2026-11-25）；参数逐项说明见 <a href="https://docs.vllm.ai/en/v0.34.0/configuration/engine_args.html">vLLM Engine Arguments</a>。</p>
 </blockquote>
 <hr />
-<h2 id="30-pagedattention">3.0 先用活页草稿纸类比理解 PagedAttention<a class="headerlink" href="#30-pagedattention" title="Permanent link">&para;</a></h2>
-<p>PagedAttention 要解决的是 KV Cache 的显存管理：把 KV 切成固定大小的块，用块表把逻辑位置映射到物理位置，从而按需分配、共享和回收。假设考场给每份卷子发一叠<strong>活页草稿纸</strong>：</p>
-<ul>
-<li>每页有 16 个格子，正好记 16 个 token 的笔记（本节先以 block_size = 16 为例；vLLM 0.34.0 默认已是 64）；</li>
-<li>卷子拿到的页不一定连号，可能拿到 7 号页、3 号页、9 号页；</li>
-<li>你给每份卷子一张<strong>页码目录</strong>，上面写着“第 0 段笔记在 7 号页、第 1 段在 3 号页……”；</li>
-<li>这张目录就是 <strong>block table（块表）</strong>；</li>
-<li>页不需要连号，所以不会有“明明总空白够、却找不到连续 3 页”的问题；</li>
-<li>两份卷子如果前几段题干/笔记完全一样，可以暂时共用同一页；哪份卷子要往里写新东西，再复制一页，这就是 <strong>copy-on-write</strong>。</li>
-</ul>
-<p>PagedAttention 做的就是这件事：</p>
-<table>
-<thead>
-<tr>
-<th>活页草稿纸</th>
-<th>vLLM</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>一页纸</td>
-<td>物理块（physical block）</td>
-</tr>
-<tr>
-<td>16 个格子</td>
-<td>block_size = 16 个 token 的 KV</td>
-</tr>
-<tr>
-<td>页码目录</td>
-<td>块表（block table）</td>
-</tr>
-<tr>
-<td>卷子的逻辑第几段</td>
-<td>逻辑块号（logical block）</td>
-</tr>
-<tr>
-<td>两份卷子共用一页</td>
-<td>块共享 + 引用计数</td>
-</tr>
-<tr>
-<td>写入时复制一页</td>
-<td>copy-on-write</td>
-</tr>
-<tr>
-<td>页码回收</td>
-<td>引用计数归零后回到空闲队列</td>
-</tr>
-</tbody>
-</table>
-<p>有了这个类比，后面的“块表寻址”“前缀缓存”“COW”就不难了。</p>
+<h2 id="30-pagedattention">3.0 PagedAttention 要解决的问题<a class="headerlink" href="#30-pagedattention" title="Permanent link">&para;</a></h2>
+<p>KV Cache 的显存占用随序列长度线性增长，而请求长度不一、到达时间不同。如果每个请求都预分配一段连续显存，会出现严重的外部碎片；如果按最大长度预留，又会浪费。PagedAttention 借鉴操作系统的虚拟内存分页：把 KV Cache 切成固定大小的块（block），用块表（block table）把逻辑块号映射到物理块号。物理块可以不连续，因此可以按需分配，并支持块级共享与 copy-on-write。</p>
+<p>本节先以 <code>block_size = 16</code> 为例（vLLM 0.34.0 默认已是 64）。3.3 节会展开块表寻址、块哈希前缀缓存和 COW。</p>
 <hr />
 <h2 id="31">3.1 定位与历史<a class="headerlink" href="#31" title="Permanent link">&para;</a></h2>
 <p>vLLM 诞生于 2023 年，由 UC Berkeley 的 Sky Computing Lab 发起，核心论文是 SOSP 2023 的 <em>Efficient Memory Management for Large Language Model Serving with PagedAttention</em>。</p>
@@ -2192,28 +2145,53 @@
 <hr />
 <h2 id="32">3.2 设计总览<a class="headerlink" href="#32" title="Permanent link">&para;</a></h2>
 <p>先看一张简化的全局图（图 3-1）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>┌──────────────────────────────────────────────────────────────┐
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>│                    API Server Process                        │
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>│  FastAPI / OpenAI 协议 / 鉴权 / 限流 / tokenize / detokenize  │
-<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>└───────────────────────────┬──────────────────────────────────┘
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>                            │ ZMQ（请求、输出、控制）
-<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>┌───────────────────────────▼──────────────────────────────────┐
-<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>│                    EngineCore Process                        │
-<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>│  ┌─────────────┐   ┌──────────────────┐   ┌───────────────┐  │
-<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>│  │ Scheduler   │──▶│ KVCacheManager   │   │ OutputProcessor│  │
-<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>│  │ 组批/抢占    │   │ 块池/前缀缓存     │   │ 停止/流式      │  │
-<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>│  └──────┬──────┘   └──────────────────┘   └───────────────┘  │
-<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>└─────────┼────────────────────────────────────────────────────┘
-<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>          │ 调度结果（SchedulerOutput）
-<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>┌─────────▼────────────────────────────────────────────────────┐
-<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>│                    GPU Worker Processes                      │
-<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>│  ┌────────────────┐  ┌────────────────┐  ┌───────────────┐   │
-<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>│  │ ModelRunner    │  │ Attention      │  │ Sampler       │   │
-<a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>│  │ 构造输入/执行   │  │ Backend        │  │ 采样/约束      │   │
-<a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>│  └────────────────┘  └────────────────┘  └───────────────┘   │
-<a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>│  每张 GPU 一个 Worker；TP/PP/EP 由 Executor 组织              │
-<a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>└──────────────────────────────────────────────────────────────┘
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 530" role="img" aria-labelledby="fig-3-1-title fig-3-1-desc">
+<title id="fig-3-1-title">vLLM V1 的进程架构</title>
+<desc id="fig-3-1-desc">API Server 通过 ZMQ 与 EngineCore 通信；EngineCore 中 Scheduler 组织调度，GPU Worker 进程执行模型前向。</desc>
+<rect x="40" y="30" width="740" height="76" rx="10" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.5"/>
+<text x="410" y="60" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="600">API Server Process</text>
+<text x="410" y="84" fill="var(--dg-muted)" font-size="12" text-anchor="middle">FastAPI / OpenAI 协议 / 鉴权 / 限流 / tokenize / detokenize</text>
+<path d="M 410 106 L 410 134" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 410 134 L 406.5 126.0 L 413.5 126.0 Z" fill="var(--dg-line)"/>
+<text x="420" y="126" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">ZMQ（请求、输出、控制）</text>
+<rect x="40" y="136" width="740" height="164" rx="10" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.5"/>
+<text x="410" y="160" fill="var(--dg-fg)" font-size="15" text-anchor="middle" font-weight="600">EngineCore Process</text>
+<rect x="60" y="180" width="160" height="72" rx="9" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.3"/>
+<text x="140.0" y="208" fill="var(--dg-amber)" font-size="13.5" text-anchor="middle" font-weight="600">Scheduler</text>
+<text x="140.0" y="230" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">组批 / 抢占</text>
+<rect x="260" y="180" width="220" height="72" rx="9" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.3"/>
+<text x="370.0" y="208" fill="var(--dg-blue)" font-size="13.5" text-anchor="middle" font-weight="600">KV Cache Manager</text>
+<text x="370.0" y="230" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">块池 / 前缀缓存</text>
+<rect x="520" y="180" width="240" height="72" rx="9" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.3"/>
+<text x="640.0" y="208" fill="var(--dg-violet)" font-size="13.5" text-anchor="middle" font-weight="600">OutputProcessor</text>
+<text x="640.0" y="230" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">停止 / 流式</text>
+<path d="M 220 216 L 258 216" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 258 216 L 251.0 219.0 L 251.0 213.0 Z" fill="var(--dg-line)"/>
+<text x="239" y="208" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">分配</text>
+<path d="M 140 252 V 320 H 160 V 382" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 160 350 L 160 382" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 160 382 L 156.5 374.0 L 163.5 374.0 Z" fill="var(--dg-line)"/>
+<text x="172" y="330" fill="var(--dg-muted)" font-size="11" text-anchor="start">SchedulerOutput</text>
+<rect x="40" y="340" width="740" height="150" rx="10" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.5"/>
+<text x="410" y="364" fill="var(--dg-fg)" font-size="15" text-anchor="middle" font-weight="600">GPU Worker Processes</text>
+<rect x="60" y="384" width="200" height="72" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.3"/>
+<text x="160.0" y="412" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">ModelRunner</text>
+<text x="160.0" y="434" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">构造输入 / 执行</text>
+<rect x="290" y="384" width="220" height="72" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.3"/>
+<text x="400.0" y="412" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">Attention Backend</text>
+<text x="400.0" y="434" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">分页 / varlen kernel</text>
+<rect x="540" y="384" width="220" height="72" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.3"/>
+<text x="650.0" y="412" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">Sampler</text>
+<text x="650.0" y="434" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">采样 / 约束</text>
+<path d="M 260 420 L 288 420" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 288 420 L 281.0 423.0 L 281.0 417.0 Z" fill="var(--dg-line)"/>
+<path d="M 510 420 L 538 420" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 538 420 L 531.0 423.0 L 531.0 417.0 Z" fill="var(--dg-line)"/>
+<text x="410" y="512" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">每张 GPU 一个 Worker；TP / PP / EP 由 Executor 组织。</text>
+</svg>
+</figure>
+
 <p><em>图 3-1　vLLM V1 的进程架构</em></p>
 <p>几个关键点：</p>
 <ul>
@@ -2245,13 +2223,41 @@
 \]</div>
 <p>所以“逻辑块号”回答的是：<strong>这个 token 在序列的第几个块里</strong>；“块表”再回答：<strong>这个逻辑块实际放在显存的哪个物理块里</strong>。</p>
 <p>序列维护一张块表（图 3-2）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>逻辑块:   0      1      2      3
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>         ┌────┐ ┌────┐ ┌────┐ ┌────┐
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>块表:    │ 7  │ │ 3  │ │ 9  │ │ 12 │
-<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>         └────┘ └────┘ └────┘ └────┘
-<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>           │      │      │      │
-<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>物理块池:  7      3      9      12
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 250" role="img" aria-labelledby="fig-3-2-title fig-3-2-desc">
+<title id="fig-3-2-title">逻辑块到物理块的块表映射</title>
+<desc id="fig-3-2-desc">块表把连续的逻辑块号映射到物理块池中的物理块号。</desc>
+<text x="410" y="26" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">block_table = [7, 3, 9, 12]</text>
+<text x="140" y="88" fill="var(--dg-muted)" font-size="12.5" text-anchor="end">逻辑块号</text>
+<text x="140" y="188" fill="var(--dg-muted)" font-size="12.5" text-anchor="end">物理块号</text>
+<rect x="160" y="60" width="120" height="44" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="220" y="88" fill="var(--dg-fg)" font-size="12.5" text-anchor="middle" font-weight="600">逻辑块 0</text>
+<path d="M 220 104 L 220 158" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 220 158 L 217.0 151.0 L 223.0 151.0 Z" fill="var(--dg-line)"/>
+<rect x="160" y="160" width="120" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="220" y="190" fill="var(--dg-blue)" font-size="16" text-anchor="middle" font-weight="700">7</text>
+<rect x="320" y="60" width="120" height="44" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="380" y="88" fill="var(--dg-fg)" font-size="12.5" text-anchor="middle" font-weight="600">逻辑块 1</text>
+<path d="M 380 104 L 380 158" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 380 158 L 377.0 151.0 L 383.0 151.0 Z" fill="var(--dg-line)"/>
+<rect x="320" y="160" width="120" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="380" y="190" fill="var(--dg-blue)" font-size="16" text-anchor="middle" font-weight="700">3</text>
+<rect x="480" y="60" width="120" height="44" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="540" y="88" fill="var(--dg-fg)" font-size="12.5" text-anchor="middle" font-weight="600">逻辑块 2</text>
+<path d="M 540 104 L 540 158" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 540 158 L 537.0 151.0 L 543.0 151.0 Z" fill="var(--dg-line)"/>
+<rect x="480" y="160" width="120" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="540" y="190" fill="var(--dg-blue)" font-size="16" text-anchor="middle" font-weight="700">9</text>
+<rect x="640" y="60" width="120" height="44" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="700" y="88" fill="var(--dg-fg)" font-size="12.5" text-anchor="middle" font-weight="600">逻辑块 3</text>
+<path d="M 700 104 L 700 158" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 700 158 L 697.0 151.0 L 703.0 151.0 Z" fill="var(--dg-line)"/>
+<rect x="640" y="160" width="120" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="700" y="190" fill="var(--dg-blue)" font-size="16" text-anchor="middle" font-weight="700">12</text>
+<text x="410" y="238" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">注意力计算时，逻辑块 i 的 K/V 从 block_table[i] 号物理块读取。</text>
+</svg>
+</figure>
+
 <p><em>图 3-2　逻辑块到物理块的块表映射</em></p>
 <p>物理块可以任意排列，甚至被多条序列共享。注意力 kernel 在计算第 <span class="arithmatex">\(t\)</span> 个 query 时：</p>
 <ol>
@@ -2262,21 +2268,104 @@
 </ol>
 <p><strong>手把手例子（为了好算，假设 block_size = 4，见图 3-3）</strong>：</p>
 <p>一条序列已经生成了 10 个 token。逻辑上它需要 3 个块：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>token 位置:  0  1  2  3 | 4  5  6  7 | 8  9
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>逻辑块:      [   块 0   ] [   块 1   ] [块 2]
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>             4 个 token    4 个 token   2 个 token（还有 2 个空位）
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 240" role="img" aria-labelledby="fig-3-3-title fig-3-3-desc">
+<title id="fig-3-3-title">block_size=4 时的块内布局</title>
+<desc id="fig-3-3-desc">10 个 token 占 3 个逻辑块：块 0 和块 1 已满，块 2 还有 2 个空位。</desc>
+<rect x="80" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="107" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">0</text>
+<rect x="140" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="167" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">1</text>
+<rect x="200" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="227" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">2</text>
+<rect x="260" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="287" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">3</text>
+<rect x="320" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="347" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">4</text>
+<rect x="380" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="407" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">5</text>
+<rect x="440" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="467" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">6</text>
+<rect x="500" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="527" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">7</text>
+<rect x="560" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="587" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">8</text>
+<rect x="620" y="62" width="54" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="647" y="86" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">9</text>
+<rect x="680" y="62" width="54" height="36" rx="7" fill="none" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="4 3"/>
+<rect x="740" y="62" width="54" height="36" rx="7" fill="none" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="4 3"/>
+<path d="M 80 50 V 42 H 314 V 50" fill="none" stroke="var(--dg-line)" stroke-width="1.2"/>
+<text x="197.0" y="34" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">逻辑块 0：token 0–3</text>
+<path d="M 320 50 V 42 H 554 V 50" fill="none" stroke="var(--dg-line)" stroke-width="1.2"/>
+<text x="437.0" y="34" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">逻辑块 1：token 4–7</text>
+<path d="M 560 50 V 42 H 794 V 50" fill="none" stroke="var(--dg-line)" stroke-width="1.2"/>
+<text x="677.0" y="34" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">逻辑块 2：token 8–11</text>
+<rect x="122.0" y="140" width="150" height="38" rx="8" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="197" y="165" fill="var(--dg-amber)" font-size="12.5" text-anchor="middle" font-weight="600">物理块 7</text>
+<path d="M 197 100 L 197 138" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 197 138 L 194.0 131.0 L 200.0 131.0 Z" fill="var(--dg-line)"/>
+<rect x="362.0" y="140" width="150" height="38" rx="8" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="437" y="165" fill="var(--dg-amber)" font-size="12.5" text-anchor="middle" font-weight="600">物理块 3</text>
+<path d="M 437 100 L 437 138" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 437 138 L 434.0 131.0 L 440.0 131.0 Z" fill="var(--dg-line)"/>
+<rect x="592.0" y="140" width="170" height="38" rx="8" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="677" y="165" fill="var(--dg-amber)" font-size="12.5" text-anchor="middle" font-weight="600">物理块 9（空 2）</text>
+<path d="M 677 100 L 677 138" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 677 138 L 674.0 131.0 L 680.0 131.0 Z" fill="var(--dg-line)"/>
+<text x="410" y="220" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">第 11 个 token（位置 10）写入块 2 的空位；第 13 个 token（位置 12）才需要新块。</text>
+</svg>
+</figure>
+
 <p><em>图 3-3　block_size=4 时的块内布局</em></p>
 <p>块表把它映射到物理块 7、3、9：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>逻辑块 0 → 物理块 7：存 token 0～3 的 K/V
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>逻辑块 1 → 物理块 3：存 token 4～7 的 K/V
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>逻辑块 2 → 物理块 9：存 token 8～9 的 K/V（9 号块还有 2 个空位）
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>逻辑块 0 → 物理块 7：存 token 0～3 的 K/V
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>逻辑块 1 → 物理块 3：存 token 4～7 的 K/V
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>逻辑块 2 → 物理块 9：存 token 8～9 的 K/V（9 号块还有 2 个空位）
 </code></pre></div>
 <p>如果下一步生成第 11 个 token（位置 10），它属于逻辑块 2，直接写入物理块 9 的空位；再生成第 12 个 token（位置 11）时，块 2 的 4 个槽位刚好填满；生成第 13 个 token（位置 12）时就要分配一个新物理块（比如 12 号），块表变成 <code>[7, 3, 9, 12]</code>。</p>
 <p><strong>共享与 COW 的例子</strong>（图 3-4）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>序列 A 的块表: [7, 3, 9]
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>序列 B 的块表: [7, 3, 9]     ← A、B 的前 3 个块完全共享
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 405" role="img" aria-labelledby="fig-3-4-title fig-3-4-desc">
+<title id="fig-3-4-title">共享块与 copy-on-write</title>
+<desc id="fig-3-4-desc">A、B 先共享物理块 7、3、9；B 写入块 2 时复制块 9 到新块 15，A 不受影响。</desc>
+<text x="40" y="24" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">写前：A、B 共享同一组只读物理块</text>
+<text x="40" y="72" fill="var(--dg-fg)" font-size="13" text-anchor="start" font-weight="600">序列 A</text>
+<rect x="200" y="44" width="150" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="275" y="73" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="700">7</text>
+<rect x="400" y="44" width="150" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="475" y="73" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="700">3</text>
+<rect x="600" y="44" width="150" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="675" y="73" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="700">9</text>
+<text x="40" y="130" fill="var(--dg-fg)" font-size="13" text-anchor="start" font-weight="600">序列 B</text>
+<rect x="200" y="102" width="150" height="44" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="275" y="131" fill="var(--dg-green)" font-size="15" text-anchor="middle" font-weight="700">7</text>
+<rect x="400" y="102" width="150" height="44" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="475" y="131" fill="var(--dg-green)" font-size="15" text-anchor="middle" font-weight="700">3</text>
+<rect x="600" y="102" width="150" height="44" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="675" y="131" fill="var(--dg-green)" font-size="15" text-anchor="middle" font-weight="700">9</text>
+<text x="675" y="172" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">块 9 的引用计数 = 2</text>
+<path d="M 475 180 L 475 216" fill="none" stroke="var(--dg-amber)" stroke-width="1.5"/>
+<path d="M 475 216 L 472.0 209.0 L 478.0 209.0 Z" fill="var(--dg-amber)"/>
+<text x="487" y="204" fill="var(--dg-amber)" font-size="11.5" text-anchor="start">B 写入块 2：分配新块 15，复制块 9 的内容</text>
+<text x="40" y="244" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">写后：B 的块表改为 [7, 3, 15]，A 仍使用块 9</text>
+<text x="40" y="292" fill="var(--dg-fg)" font-size="13" text-anchor="start" font-weight="600">序列 A</text>
+<rect x="200" y="264" width="150" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="275" y="293" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="700">7</text>
+<rect x="400" y="264" width="150" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="475" y="293" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="700">3</text>
+<rect x="600" y="264" width="150" height="44" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="675" y="293" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="700">9</text>
+<text x="40" y="350" fill="var(--dg-fg)" font-size="13" text-anchor="start" font-weight="600">序列 B</text>
+<rect x="200" y="322" width="150" height="44" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="275" y="351" fill="var(--dg-green)" font-size="15" text-anchor="middle" font-weight="700">7</text>
+<rect x="400" y="322" width="150" height="44" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="475" y="351" fill="var(--dg-green)" font-size="15" text-anchor="middle" font-weight="700">3</text>
+<rect x="600" y="322" width="150" height="44" rx="8" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="675" y="351" fill="var(--dg-amber)" font-size="15" text-anchor="middle" font-weight="700">15</text>
+<text x="410" y="398" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">引用计数减到 0 的块才会被回收；写入前复制，保证 A 的前缀不被改坏。</text>
+</svg>
+</figure>
+
 <p><em>图 3-4　共享块与 copy-on-write</em></p>
 <p>现在 B 要往逻辑块 2 写入新 token，但物理块 9 还被 A 引用：</p>
 <ol>
@@ -2288,14 +2377,14 @@
 </ol>
 <p>这就是“写时复制”：<strong>只有真正要写的时候才复制，读的时候可以放心共享。</strong></p>
 <p>伪代码：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">paged_attention</span><span class="p">(</span><span class="n">query</span><span class="p">,</span> <span class="n">block_table</span><span class="p">,</span> <span class="n">kv_cache</span><span class="p">,</span> <span class="n">block_size</span><span class="p">):</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="n">output</span> <span class="o">=</span> <span class="mi">0</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="k">for</span> <span class="n">logical_block</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_blocks_for_query</span><span class="p">):</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>        <span class="n">physical_block</span> <span class="o">=</span> <span class="n">block_table</span><span class="p">[</span><span class="n">logical_block</span><span class="p">]</span>
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>        <span class="n">k</span> <span class="o">=</span> <span class="n">kv_cache</span><span class="o">.</span><span class="n">k</span><span class="p">[</span><span class="n">physical_block</span><span class="p">]</span>   <span class="c1"># [block_size, num_kv_heads, head_dim]</span>
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>        <span class="n">v</span> <span class="o">=</span> <span class="n">kv_cache</span><span class="o">.</span><span class="n">v</span><span class="p">[</span><span class="n">physical_block</span><span class="p">]</span>
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>        <span class="n">output</span> <span class="o">+=</span> <span class="n">attention</span><span class="p">(</span><span class="n">query</span><span class="p">,</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span>
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>    <span class="k">return</span> <span class="n">output</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">paged_attention</span><span class="p">(</span><span class="n">query</span><span class="p">,</span> <span class="n">block_table</span><span class="p">,</span> <span class="n">kv_cache</span><span class="p">,</span> <span class="n">block_size</span><span class="p">):</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>    <span class="n">output</span> <span class="o">=</span> <span class="mi">0</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>    <span class="k">for</span> <span class="n">logical_block</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_blocks_for_query</span><span class="p">):</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>        <span class="n">physical_block</span> <span class="o">=</span> <span class="n">block_table</span><span class="p">[</span><span class="n">logical_block</span><span class="p">]</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>        <span class="n">k</span> <span class="o">=</span> <span class="n">kv_cache</span><span class="o">.</span><span class="n">k</span><span class="p">[</span><span class="n">physical_block</span><span class="p">]</span>   <span class="c1"># [block_size, num_kv_heads, head_dim]</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>        <span class="n">v</span> <span class="o">=</span> <span class="n">kv_cache</span><span class="o">.</span><span class="n">v</span><span class="p">[</span><span class="n">physical_block</span><span class="p">]</span>
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>        <span class="n">output</span> <span class="o">+=</span> <span class="n">attention</span><span class="p">(</span><span class="n">query</span><span class="p">,</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span>
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>    <span class="k">return</span> <span class="n">output</span>
 </code></pre></div>
 <p>真实 kernel 会做 tile 化、在线 softmax、向量化加载，但逻辑就是这样。</p>
 <p><strong>别把 <code>block_table</code> 和 <code>slot_mapping</code> 混为一谈</strong>：</p>
@@ -2377,8 +2466,8 @@
 <p>所以“&lt;4%”不是魔法，而是<strong>长上下文负载 + 16 token 块</strong>下的结果。如果你的业务全是几十个 token 的短请求，块内碎片比例会更高；这时可以考虑更小的块，或者接受这部分开销。反过来，块太小会增加块表与 kernel 寻址开销，所以仍是折中。把块大小换成 0.34.0 默认的 64，趋势不变：长上下文的碎片比例更低，但几十 token 的短请求最坏会浪费大半个块，短请求场景反而更不友好。</p>
 <h3 id="333-copy-on-write">3.3.3 共享与 Copy-on-Write<a class="headerlink" href="#333-copy-on-write" title="Permanent link">&para;</a></h3>
 <p>PagedAttention 天然支持“同一前缀，多条序列”：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>序列 A 块表: [7, 3, 9]
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>序列 B 块表: [7, 3, 9]   ← 前三个块共享，引用计数为 2
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>序列 A 块表: [7, 3, 9]
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>序列 B 块表: [7, 3, 9]   ← 前三个块共享，引用计数为 2
 </code></pre></div>
 <p>当 B 要继续生成 token 时，分三种情况：</p>
 <ul>
@@ -2422,12 +2511,12 @@
 <h2 id="34-kv-cache-manager">3.4 KV Cache Manager：块池、哈希与驱逐<a class="headerlink" href="#34-kv-cache-manager" title="Permanent link">&para;</a></h2>
 <h3 id="341">3.4.1 数据结构<a class="headerlink" href="#341" title="Permanent link">&para;</a></h3>
 <p>vLLM 的 KV 管理器（V1 中为 <code>KVCacheManager</code>）大致维护：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>KVCacheManager
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>├── block_pool: list[KVCacheBlock]
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>│   └── KVCacheBlock { block_id, ref_cnt, block_hash, prev_free, next_free }
-<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>├── free_block_queue: 双向链表（LRU 顺序）
-<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>├── cached_block_hash_to_block: dict[hash → block]
-<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>└── req_to_blocks: dict[request_id → list[block]]
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>KVCacheManager
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>├── block_pool: list[KVCacheBlock]
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>│   └── KVCacheBlock { block_id, ref_cnt, block_hash, prev_free, next_free }
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>├── free_block_queue: 双向链表（LRU 顺序）
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>├── cached_block_hash_to_block: dict[hash → block]
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>└── req_to_blocks: dict[request_id → list[block]]
 </code></pre></div>
 <p>初始化时，根据 <code>gpu_memory_utilization</code> 与模型/激活开销算出可用显存，除以单块大小，得到块总数。</p>
 <h3 id="342">3.4.2 分配路径<a class="headerlink" href="#342" title="Permanent link">&para;</a></h3>
@@ -2446,14 +2535,52 @@
 </blockquote>
 <p>vLLM 的前缀缓存默认开启（0.34.0 中 <code>CacheConfig.enable_prefix_caching</code> 为 <code>True</code>；模型/后端不支持时引擎会自动关闭并提示）。开启后，每个完整块都会参与下面的哈希。</p>
 <p>vLLM 要给每个“完整块”算指纹，才能判断两个请求的块是不是一样、能不能复用。但只算本块内容还不够，因为：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>请求 A: [系统提示][问题 X]
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>请求 B: [系统提示][问题 Y]
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>请求 A: [系统提示][问题 X]
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>请求 B: [系统提示][问题 Y]
 </code></pre></div>
 <p>如果只看“问题 X”和“问题 Y”所在的块，可能误以为它们相同；实际上前缀不同，不能复用。所以哈希必须把<strong>父块的指纹</strong>也带上（图 3-5）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>块 0 指纹 = hash(块 0 的内容)
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>块 1 指纹 = hash(块 0 指纹, 块 1 的内容)
-<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>块 2 指纹 = hash(块 1 指纹, 块 2 的内容)
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 290" role="img" aria-labelledby="fig-3-5-title fig-3-5-desc">
+<title id="fig-3-5-title">块哈希沿父块链式累积</title>
+<desc id="fig-3-5-desc">块 0 的指纹只由内容决定；块 1 的指纹由块 0 的指纹和块 1 内容共同决定，依此类推。</desc>
+<rect x="60" y="46" width="180" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="150" y="71" fill="var(--dg-fg)" font-size="12.5" text-anchor="middle" font-weight="600">块 0 内容</text>
+<path d="M 150 86 L 150 114" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 150 114 L 147.0 107.0 L 153.0 107.0 Z" fill="var(--dg-line)"/>
+<rect x="60" y="116" width="180" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="150" y="141" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">hash</text>
+<path d="M 150 156 L 150 184" fill="none" stroke="var(--dg-blue)" stroke-width="1.5"/>
+<path d="M 150 184 L 147.0 177.0 L 153.0 177.0 Z" fill="var(--dg-blue)"/>
+<rect x="60" y="186" width="180" height="36" rx="18" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="150" y="209" fill="var(--dg-green)" font-size="12.5" text-anchor="middle" font-weight="600">指纹 0 = H0</text>
+<path d="M 240 204 L 318 136" fill="none" stroke="var(--dg-green)" stroke-width="1.5"/>
+<path d="M 318 136 L 314.7 142.9 L 310.8 138.3 Z" fill="var(--dg-green)"/>
+<rect x="320" y="46" width="180" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="410" y="71" fill="var(--dg-fg)" font-size="12.5" text-anchor="middle" font-weight="600">块 1 内容</text>
+<path d="M 410 86 L 410 114" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 410 114 L 407.0 107.0 L 413.0 107.0 Z" fill="var(--dg-line)"/>
+<rect x="320" y="116" width="180" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="410" y="141" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">hash</text>
+<path d="M 410 156 L 410 184" fill="none" stroke="var(--dg-blue)" stroke-width="1.5"/>
+<path d="M 410 184 L 407.0 177.0 L 413.0 177.0 Z" fill="var(--dg-blue)"/>
+<rect x="320" y="186" width="180" height="36" rx="18" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="410" y="209" fill="var(--dg-green)" font-size="12.5" text-anchor="middle" font-weight="600">指纹 1 = H1</text>
+<path d="M 500 204 L 578 136" fill="none" stroke="var(--dg-green)" stroke-width="1.5"/>
+<path d="M 578 136 L 574.7 142.9 L 570.8 138.3 Z" fill="var(--dg-green)"/>
+<rect x="580" y="46" width="180" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="670" y="71" fill="var(--dg-fg)" font-size="12.5" text-anchor="middle" font-weight="600">块 2 内容</text>
+<path d="M 670 86 L 670 114" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 670 114 L 667.0 107.0 L 673.0 107.0 Z" fill="var(--dg-line)"/>
+<rect x="580" y="116" width="180" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="670" y="141" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">hash</text>
+<path d="M 670 156 L 670 184" fill="none" stroke="var(--dg-blue)" stroke-width="1.5"/>
+<path d="M 670 184 L 667.0 177.0 L 673.0 177.0 Z" fill="var(--dg-blue)"/>
+<rect x="580" y="186" width="180" height="36" rx="18" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="670" y="209" fill="var(--dg-green)" font-size="12.5" text-anchor="middle" font-weight="600">指纹 2 = H2</text>
+<text x="410" y="270" fill="var(--dg-muted)" font-size="12" text-anchor="middle">绿色箭头：上一块的指纹参与下一块的哈希；改动前面的 token，后面所有指纹都会变。</text>
+</svg>
+</figure>
+
 <p><em>图 3-5　块哈希沿父块链式累积</em></p>
 <p>这样，只有“从开头到本块为止，所有 token 都完全相同”，指纹才会相同。公式就是：</p>
 <div class="arithmatex">\[
@@ -2471,9 +2598,6 @@ h_{\text{block}} = \text{hash}\left(h_{\text{parent}},\; \text{tuple}(\text{bloc
 <li><strong><code>cache_salt</code></strong>：注入第一个块的哈希，用于租户隔离，防止通过缓存命中时间侧信道推断他人内容；</li>
 <li><strong>LRU 驱逐</strong>：空闲队列头部是最久未使用的块；被命中时从队列中摘下（引用计数 +1），不再可驱逐；释放后按相反顺序放回尾部（后面的块更不可能被复用）。</li>
 </ul>
-<blockquote>
-<p><strong>LRU 的纸堆类比</strong>：把空闲块想成草稿纸管理员手边的一叠活页纸。刚收回的纸放到最下面，最久没被使用的纸放在最上面；需要新纸时从最上面取，纸上的旧内容作废，但纸本身会被反复利用。LRU = Least Recently Used，最近最少使用。</p>
-</blockquote>
 <h3 id="344">3.4.4 一次前缀命中的过程<a class="headerlink" href="#344" title="Permanent link">&para;</a></h3>
 <p>请求的 prompt 有 2000 个 token，前 1984 个 token（124 个完整块）与缓存中的某个前缀相同：</p>
 <ol>
@@ -2496,33 +2620,33 @@ h_{\text{block}} = \text{hash}\left(h_{\text{parent}},\; \text{tuple}(\text{bloc
 <p>前者决定“计算量/激活峰值”，后者决定“并发宽度”。两者共同影响吞吐与延迟。注意默认值只是字段值，真实服务的有效并发还会被显存与 KV 池限制。</p>
 <h3 id="352">3.5.2 调度顺序（概念版）<a class="headerlink" href="#352" title="Permanent link">&para;</a></h3>
 <p>V1 的调度循环可以简化为：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">schedule</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>    <span class="n">scheduled</span> <span class="o">=</span> <span class="p">[]</span>
-<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>    <span class="n">budget</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_num_batched_tokens</span>
-<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>
-<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>    <span class="c1"># 1. 先处理 running 队列：decode 或继续 chunked prefill</span>
-<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a>    <span class="k">for</span> <span class="n">req</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">running</span><span class="p">:</span>
-<a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a>        <span class="k">if</span> <span class="n">budget</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
-<a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a>            <span class="k">break</span>
-<a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a>        <span class="n">n</span> <span class="o">=</span> <span class="mi">1</span> <span class="k">if</span> <span class="n">req</span><span class="o">.</span><span class="n">is_decode</span> <span class="k">else</span> <span class="nb">min</span><span class="p">(</span><span class="n">req</span><span class="o">.</span><span class="n">remaining_prefill</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">budget</span><span class="p">)</span>
-<a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a>        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">kv_manager</span><span class="o">.</span><span class="n">can_append</span><span class="p">(</span><span class="n">req</span><span class="p">,</span> <span class="n">n</span><span class="p">):</span>
-<a id="__codelineno-10-11" name="__codelineno-10-11" href="#__codelineno-10-11"></a>            <span class="n">scheduled</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">req</span><span class="p">,</span> <span class="n">n</span><span class="p">))</span>
-<a id="__codelineno-10-12" name="__codelineno-10-12" href="#__codelineno-10-12"></a>            <span class="n">budget</span> <span class="o">-=</span> <span class="n">n</span>
-<a id="__codelineno-10-13" name="__codelineno-10-13" href="#__codelineno-10-13"></a>        <span class="k">else</span><span class="p">:</span>
-<a id="__codelineno-10-14" name="__codelineno-10-14" href="#__codelineno-10-14"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">preempt</span><span class="p">(</span><span class="n">req</span><span class="p">)</span>   <span class="c1"># 显存不足，踢回 waiting</span>
-<a id="__codelineno-10-15" name="__codelineno-10-15" href="#__codelineno-10-15"></a>
-<a id="__codelineno-10-16" name="__codelineno-10-16" href="#__codelineno-10-16"></a>    <span class="c1"># 2. 再处理 waiting 队列：准入新的 prefill</span>
-<a id="__codelineno-10-17" name="__codelineno-10-17" href="#__codelineno-10-17"></a>    <span class="k">for</span> <span class="n">req</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">waiting</span><span class="p">:</span>
-<a id="__codelineno-10-18" name="__codelineno-10-18" href="#__codelineno-10-18"></a>        <span class="k">if</span> <span class="n">budget</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
-<a id="__codelineno-10-19" name="__codelineno-10-19" href="#__codelineno-10-19"></a>            <span class="k">break</span>
-<a id="__codelineno-10-20" name="__codelineno-10-20" href="#__codelineno-10-20"></a>        <span class="n">n</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">req</span><span class="o">.</span><span class="n">num_prompt_tokens</span><span class="p">,</span> <span class="n">budget</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">)</span>
-<a id="__codelineno-10-21" name="__codelineno-10-21" href="#__codelineno-10-21"></a>        <span class="n">blocks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">kv_manager</span><span class="o">.</span><span class="n">allocate</span><span class="p">(</span><span class="n">req</span><span class="p">,</span> <span class="n">n</span><span class="p">)</span>
-<a id="__codelineno-10-22" name="__codelineno-10-22" href="#__codelineno-10-22"></a>        <span class="k">if</span> <span class="n">blocks</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-<a id="__codelineno-10-23" name="__codelineno-10-23" href="#__codelineno-10-23"></a>            <span class="k">break</span>
-<a id="__codelineno-10-24" name="__codelineno-10-24" href="#__codelineno-10-24"></a>        <span class="n">scheduled</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">req</span><span class="p">,</span> <span class="n">n</span><span class="p">))</span>
-<a id="__codelineno-10-25" name="__codelineno-10-25" href="#__codelineno-10-25"></a>        <span class="n">budget</span> <span class="o">-=</span> <span class="n">n</span>
-<a id="__codelineno-10-26" name="__codelineno-10-26" href="#__codelineno-10-26"></a>
-<a id="__codelineno-10-27" name="__codelineno-10-27" href="#__codelineno-10-27"></a>    <span class="k">return</span> <span class="n">SchedulerOutput</span><span class="p">(</span><span class="n">scheduled</span><span class="p">,</span> <span class="n">budget_used</span><span class="o">=...</span><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">schedule</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="n">scheduled</span> <span class="o">=</span> <span class="p">[]</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="n">budget</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_num_batched_tokens</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>    <span class="c1"># 1. 先处理 running 队列：decode 或继续 chunked prefill</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>    <span class="k">for</span> <span class="n">req</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">running</span><span class="p">:</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>        <span class="k">if</span> <span class="n">budget</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>            <span class="k">break</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>        <span class="n">n</span> <span class="o">=</span> <span class="mi">1</span> <span class="k">if</span> <span class="n">req</span><span class="o">.</span><span class="n">is_decode</span> <span class="k">else</span> <span class="nb">min</span><span class="p">(</span><span class="n">req</span><span class="o">.</span><span class="n">remaining_prefill</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">budget</span><span class="p">)</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">kv_manager</span><span class="o">.</span><span class="n">can_append</span><span class="p">(</span><span class="n">req</span><span class="p">,</span> <span class="n">n</span><span class="p">):</span>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>            <span class="n">scheduled</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">req</span><span class="p">,</span> <span class="n">n</span><span class="p">))</span>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>            <span class="n">budget</span> <span class="o">-=</span> <span class="n">n</span>
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>        <span class="k">else</span><span class="p">:</span>
+<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">preempt</span><span class="p">(</span><span class="n">req</span><span class="p">)</span>   <span class="c1"># 显存不足，踢回 waiting</span>
+<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>
+<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>    <span class="c1"># 2. 再处理 waiting 队列：准入新的 prefill</span>
+<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>    <span class="k">for</span> <span class="n">req</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">waiting</span><span class="p">:</span>
+<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>        <span class="k">if</span> <span class="n">budget</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>            <span class="k">break</span>
+<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>        <span class="n">n</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">req</span><span class="o">.</span><span class="n">num_prompt_tokens</span><span class="p">,</span> <span class="n">budget</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">)</span>
+<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>        <span class="n">blocks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">kv_manager</span><span class="o">.</span><span class="n">allocate</span><span class="p">(</span><span class="n">req</span><span class="p">,</span> <span class="n">n</span><span class="p">)</span>
+<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a>        <span class="k">if</span> <span class="n">blocks</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a>            <span class="k">break</span>
+<a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a>        <span class="n">scheduled</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">req</span><span class="p">,</span> <span class="n">n</span><span class="p">))</span>
+<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a>        <span class="n">budget</span> <span class="o">-=</span> <span class="n">n</span>
+<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>
+<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a>    <span class="k">return</span> <span class="n">SchedulerOutput</span><span class="p">(</span><span class="n">scheduled</span><span class="p">,</span> <span class="n">budget_used</span><span class="o">=...</span><span class="p">)</span>
 </code></pre></div>
 <p>真实实现要复杂得多，但决策顺序基本是：<strong>running 优先，waiting 补充，token budget 兜底，显存不足则抢占</strong>。</p>
 <blockquote>
@@ -2530,11 +2654,54 @@ h_{\text{block}} = \text{hash}\left(h_{\text{parent}},\; \text{tuple}(\text{bloc
 </blockquote>
 <h3 id="353-chunked-prefill">3.5.3 Chunked Prefill<a class="headerlink" href="#353-chunked-prefill" title="Permanent link">&para;</a></h3>
 <p>当一个 prompt 很长（例如 32K token），而 <code>max_num_batched_tokens</code> 只有 8K 时，vLLM 会把它切成多个 chunk（图 3-6）：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>Step 1: A[0:8192]    + B decode + C decode
-<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>Step 2: A[8192:16384] + B decode + C decode
-<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>Step 3: A[16384:24576]+ B decode + C decode
-<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>Step 4: A[24576:32768]+ B decode + C decode + D prefill
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 330" role="img" aria-labelledby="fig-3-6-title fig-3-6-desc">
+<title id="fig-3-6-title">chunked prefill 的分步执行</title>
+<desc id="fig-3-6-desc">32K prompt 被切成 4 个 8K chunk，与 B、C 的 decode 同步执行；第 4 步插入 D 的 prefill。</desc>
+<text x="160" y="28" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle" font-weight="600">Step 1</text>
+<text x="320" y="28" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle" font-weight="600">Step 2</text>
+<text x="480" y="28" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle" font-weight="600">Step 3</text>
+<text x="640" y="28" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle" font-weight="600">Step 4</text>
+<text x="72" y="84" fill="var(--dg-fg)" font-size="11.5" text-anchor="end" font-weight="600">A（32K）</text>
+<rect x="80" y="56" width="158" height="48" rx="7" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="159" y="85" fill="var(--dg-amber)" font-size="11" text-anchor="middle" font-weight="600">A[0:8192]</text>
+<rect x="240" y="56" width="158" height="48" rx="7" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="319" y="85" fill="var(--dg-amber)" font-size="11" text-anchor="middle" font-weight="600">A[8192:16384]</text>
+<rect x="400" y="56" width="158" height="48" rx="7" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="479" y="85" fill="var(--dg-amber)" font-size="11" text-anchor="middle" font-weight="600">A[16384:24576]</text>
+<rect x="560" y="56" width="158" height="48" rx="7" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="639" y="85" fill="var(--dg-amber)" font-size="11" text-anchor="middle" font-weight="600">A[24576:32768]</text>
+<text x="72" y="140" fill="var(--dg-fg)" font-size="11.5" text-anchor="end" font-weight="600">B（decode）</text>
+<rect x="88" y="116" width="142" height="38" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="159" y="141" fill="var(--dg-blue)" font-size="11" text-anchor="middle">decode</text>
+<rect x="248" y="116" width="142" height="38" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="319" y="141" fill="var(--dg-blue)" font-size="11" text-anchor="middle">decode</text>
+<rect x="408" y="116" width="142" height="38" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="479" y="141" fill="var(--dg-blue)" font-size="11" text-anchor="middle">decode</text>
+<rect x="568" y="116" width="142" height="38" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="639" y="141" fill="var(--dg-blue)" font-size="11" text-anchor="middle">decode</text>
+<text x="72" y="192" fill="var(--dg-fg)" font-size="11.5" text-anchor="end" font-weight="600">C（decode）</text>
+<rect x="88" y="168" width="142" height="38" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="159" y="193" fill="var(--dg-blue)" font-size="11" text-anchor="middle">decode</text>
+<rect x="248" y="168" width="142" height="38" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="319" y="193" fill="var(--dg-blue)" font-size="11" text-anchor="middle">decode</text>
+<rect x="408" y="168" width="142" height="38" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="479" y="193" fill="var(--dg-blue)" font-size="11" text-anchor="middle">decode</text>
+<rect x="568" y="168" width="142" height="38" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="639" y="193" fill="var(--dg-blue)" font-size="11" text-anchor="middle">decode</text>
+<text x="72" y="244" fill="var(--dg-fg)" font-size="11.5" text-anchor="end" font-weight="600">D（新请求）</text>
+<rect x="80" y="220" width="158" height="38" rx="7" fill="none" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="4 3"/>
+<text x="159" y="244" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">—</text>
+<rect x="240" y="220" width="158" height="38" rx="7" fill="none" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="4 3"/>
+<text x="319" y="244" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">—</text>
+<rect x="400" y="220" width="158" height="38" rx="7" fill="none" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="4 3"/>
+<text x="479" y="244" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">—</text>
+<rect x="560" y="220" width="158" height="38" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="639" y="244" fill="var(--dg-green)" font-size="11.5" text-anchor="middle" font-weight="600">prefill D</text>
+<text x="410" y="306" fill="var(--dg-muted)" font-size="12" text-anchor="middle">max_num_batched_tokens = 8K：A 的 prefill 被切成 4 段，B、C 的 decode 每步都插入同一 batch。</text>
+</svg>
+</figure>
+
 <p><em>图 3-6　chunked prefill 的分步执行</em></p>
 <p>这样做的收益：</p>
 <ul>
@@ -2604,22 +2771,82 @@ h_{\text{block}} = \text{hash}\left(h_{\text{parent}},\; \text{tuple}(\text{bloc
 <p>代价是 IPC 序列化/反序列化开销，尤其是高 QPS 小请求场景。V1 通过批量消息、异步发送、减少拷贝等方式缓解。</p>
 <h3 id="362">3.6.2 一次请求的调用链<a class="headerlink" href="#362" title="Permanent link">&para;</a></h3>
 <p>调用链如图 3-7 所示：</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>HTTP POST /v1/chat/completions
-<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>  → api_server.py：解析 OpenAI 请求
-<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>  → Processor：套 chat template、tokenize、多模态预处理
-<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a>  → AsyncLLMEngine.add_request()
-<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>  → ZMQ 发送到 EngineCore
-<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>  → Scheduler.schedule()：分配 KV、组批
-<a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a>  → Executor.execute_model(SchedulerOutput)
-<a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a>  → GPU Worker：ModelRunner.execute_model()
-<a id="__codelineno-12-9" name="__codelineno-12-9" href="#__codelineno-12-9"></a>      → 构造 input_ids/positions/slot_mapping/block_tables
-<a id="__codelineno-12-10" name="__codelineno-12-10" href="#__codelineno-12-10"></a>      → Model.forward()
-<a id="__codelineno-12-11" name="__codelineno-12-11" href="#__codelineno-12-11"></a>      → Attention Backend
-<a id="__codelineno-12-12" name="__codelineno-12-12" href="#__codelineno-12-12"></a>      → Sampler
-<a id="__codelineno-12-13" name="__codelineno-12-13" href="#__codelineno-12-13"></a>  → EngineCoreOutput → ZMQ 回传
-<a id="__codelineno-12-14" name="__codelineno-12-14" href="#__codelineno-12-14"></a>  → OutputProcessor：停止判断、detokenize
-<a id="__codelineno-12-15" name="__codelineno-12-15" href="#__codelineno-12-15"></a>  → SSE 流式返回
-</code></pre></div>
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 620" role="img" aria-labelledby="fig-3-7-title fig-3-7-desc">
+<title id="fig-3-7-title">vLLM 一次请求的调用链</title>
+<desc id="fig-3-7-desc">从 HTTP 入口到 SSE 流式返回，请求经过 API Server、EngineCore、GPU Worker 和 OutputProcessor。</desc>
+<rect x="80" y="30" width="700" height="50" rx="8" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.3"/>
+<circle cx="50" cy="55" r="12" fill="var(--dg-blue)"/>
+<text x="50" y="60" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">1</text>
+<text x="430" y="51" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">HTTP POST /v1/chat/completions</text>
+<text x="430" y="69" fill="var(--dg-muted)" font-size="11" text-anchor="middle">OpenAI 兼容入口</text>
+<rect x="80" y="94" width="700" height="50" rx="8" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.3"/>
+<circle cx="50" cy="119" r="12" fill="var(--dg-blue)"/>
+<text x="50" y="124" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">2</text>
+<text x="430" y="115" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">api_server.py</text>
+<text x="430" y="133" fill="var(--dg-muted)" font-size="11" text-anchor="middle">解析请求，构造 ChatCompletionRequest</text>
+<path d="M 430 80 L 430 92" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 430 92 L 427.5 86.0 L 432.5 86.0 Z" fill="var(--dg-line)"/>
+<rect x="80" y="158" width="700" height="50" rx="8" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.3"/>
+<circle cx="50" cy="183" r="12" fill="var(--dg-blue)"/>
+<text x="50" y="188" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">3</text>
+<text x="430" y="179" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">Processor</text>
+<text x="430" y="197" fill="var(--dg-muted)" font-size="11" text-anchor="middle">套 chat template、tokenize、多模态预处理</text>
+<path d="M 430 144 L 430 156" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 430 156 L 427.5 150.0 L 432.5 150.0 Z" fill="var(--dg-line)"/>
+<rect x="80" y="222" width="700" height="50" rx="8" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.3"/>
+<circle cx="50" cy="247" r="12" fill="var(--dg-amber)"/>
+<text x="50" y="252" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">4</text>
+<text x="430" y="243" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">AsyncLLMEngine.add_request()</text>
+<text x="430" y="261" fill="var(--dg-muted)" font-size="11" text-anchor="middle">生成 request_id，注册输出队列</text>
+<path d="M 430 208 L 430 220" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 430 220 L 427.5 214.0 L 432.5 214.0 Z" fill="var(--dg-line)"/>
+<rect x="80" y="286" width="700" height="50" rx="8" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.3"/>
+<circle cx="50" cy="311" r="12" fill="var(--dg-amber)"/>
+<text x="50" y="316" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">5</text>
+<text x="430" y="307" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">EngineCore / Scheduler.schedule()</text>
+<text x="430" y="325" fill="var(--dg-muted)" font-size="11" text-anchor="middle">跨进程 ZMQ；每步产出 SchedulerOutput</text>
+<path d="M 430 272 L 430 284" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 430 284 L 427.5 278.0 L 432.5 278.0 Z" fill="var(--dg-line)"/>
+<rect x="80" y="350" width="700" height="50" rx="8" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.3"/>
+<circle cx="50" cy="375" r="12" fill="var(--dg-amber)"/>
+<text x="50" y="380" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">6</text>
+<text x="430" y="371" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">Executor.execute_model(SchedulerOutput)</text>
+<text x="430" y="389" fill="var(--dg-muted)" font-size="11" text-anchor="middle">组织 Worker 执行</text>
+<path d="M 430 336 L 430 348" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 430 348 L 427.5 342.0 L 432.5 342.0 Z" fill="var(--dg-line)"/>
+<rect x="80" y="414" width="700" height="50" rx="8" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.3"/>
+<circle cx="50" cy="439" r="12" fill="var(--dg-green)"/>
+<text x="50" y="444" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">7</text>
+<text x="430" y="435" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">GPU Worker / ModelRunner</text>
+<text x="430" y="453" fill="var(--dg-muted)" font-size="11" text-anchor="middle">构造 input_ids / positions / slot_mapping / block_tables</text>
+<path d="M 430 400 L 430 412" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 430 412 L 427.5 406.0 L 432.5 406.0 Z" fill="var(--dg-line)"/>
+<rect x="80" y="478" width="700" height="50" rx="8" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.3"/>
+<circle cx="50" cy="503" r="12" fill="var(--dg-green)"/>
+<text x="50" y="508" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">8</text>
+<text x="430" y="499" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">Model.forward() → Attention → Sampler</text>
+<text x="430" y="517" fill="var(--dg-muted)" font-size="11" text-anchor="middle">前向、注意力、采样</text>
+<path d="M 430 464 L 430 476" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 430 476 L 427.5 470.0 L 432.5 470.0 Z" fill="var(--dg-line)"/>
+<rect x="80" y="542" width="700" height="50" rx="8" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.3"/>
+<circle cx="50" cy="567" r="12" fill="var(--dg-violet)"/>
+<text x="50" y="572" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">9</text>
+<text x="430" y="563" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">OutputProcessor → SSE</text>
+<text x="430" y="581" fill="var(--dg-muted)" font-size="11" text-anchor="middle">停止判断、detokenize、流式返回</text>
+<path d="M 430 528 L 430 540" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 430 540 L 427.5 534.0 L 432.5 534.0 Z" fill="var(--dg-line)"/>
+<circle cx="150" cy="600" r="6" fill="var(--dg-blue)"/>
+<text x="164" y="604" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">接入</text>
+<circle cx="310" cy="600" r="6" fill="var(--dg-amber)"/>
+<text x="324" y="604" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">调度</text>
+<circle cx="470" cy="600" r="6" fill="var(--dg-green)"/>
+<text x="484" y="604" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">执行</text>
+<circle cx="630" cy="600" r="6" fill="var(--dg-violet)"/>
+<text x="644" y="604" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">输出</text>
+</svg>
+</figure>
+
 <p><em>图 3-7　vLLM 一次请求的调用链</em></p>
 <h3 id="363">3.6.3 异步与重叠<a class="headerlink" href="#363" title="Permanent link">&para;</a></h3>
 <p>V1 的调度器是异步的：API Server 可以持续接收新请求，EngineCore 在每个 step 开始时把新请求纳入 waiting 队列；输出也可以在前一步 GPU 计算尚未完全结束时就开始处理。</p>
@@ -2885,7 +3112,7 @@ V1 重构了进程架构、调度循环、KV 管理和执行路径，是一个�
 <li>优势是通用与成熟；局限是块级前缀复用与默认不感知前缀的调度。</li>
 </ul>
 <blockquote>
-<p><strong>用大白话再说一遍</strong>：vLLM 把 KV 当成考场里的活页草稿纸，页不要求连号；每份卷子有一张页码目录，写着“第几段笔记去几号页”。相同前缀的卷子可以暂时共用页，哪份卷子要写新东西再复制一页。前缀缓存就是“给每页笔记算指纹”，下次遇到相同前缀直接复用。V1 则是把接卷窗口、监考、考生大脑拆成不同房间，让它们能并行工作。</p>
+<p><strong>本章要点</strong>：vLLM 用固定大小的块 + 块表管理 KV：逻辑块连续、物理块可不连续，从而消除外部碎片并支持共享；块哈希实现前缀缓存，引用计数与 COW 保证共享安全；调度器用 token budget、chunked prefill 和抢占平衡吞吐与延迟；V1 把 API Server、EngineCore、GPU Worker 拆成独立进程。</p>
 <p><strong>延伸阅读</strong>：PagedAttention 论文（SOSP 2023）、vLLM 文档中的 <a href="https://docs.vllm.ai/en/v0.34.0/design/paged_attention.html">PagedAttention</a> / <a href="https://docs.vllm.ai/en/v0.34.0/design/prefix_caching.html">Prefix Caching</a> 章节，以及 <code>scheduler.py</code>、<code>kv_cache_manager.py</code> 的源码。</p>
 </blockquote>
 <hr />
