@@ -1,43 +1,28 @@
 # 第 5 章 核心机制正面对比：页表 vs 基数树，通用调度 vs 缓存感知
 
-> **本章目标**：把第 3、4 章的知识放在同一张桌子上，逐项比较 KV 管理、调度、执行与分布式策略，并回答一个关键问题：**这些设计差异在什么 workload 下才真正转化为性能差异？**
+> **本章目标**：把第 3、4 章的知识放在同一个框架下，逐项比较 KV 管理、调度、执行与分布式策略，并回答一个关键问题：**这些设计差异在什么 workload 下才真正转化为性能差异？**
 >
 > **先修知识**：[第 3 章](03-vllm.md) 的块表/块哈希、[第 4 章](04-sglang.md) 的基数树/缓存感知调度。如果只记得“vLLM 分块、SGLang 种树”，也能读，但建议先补完这两章。
 >
-> **一句话概括**：vLLM 像“固定大小的活页纸 + 页码目录”，SGLang 像“按前缀共享的笔记目录树”；一个胜在通用和简单，一个胜在前缀复用和可选的缓存感知调度。
+> **一句话概括**：vLLM 用固定大小块 + 块表做块级管理，SGLang 用基数树做 token 级前缀索引；一个胜在通用和简单，一个胜在前缀复用和可选的缓存感知调度。
 >
-> **给零基础同学**：本章不是要你判定“谁更强”，而是教你判断“在什么条件下谁更合适”。先看 5.0 的类比，再看表格，最后用 5.5 的公式估算自己的场景。
+> **给零基础同学**：本章不是要你判定“谁更强”，而是教你判断“在什么条件下谁更合适”。先看 5.0 的机制对比，再看表格，最后用 5.5 的公式估算自己的场景。
 
 ---
 
-## 5.0 先用两种“草稿纸整理法”理解两种方案
+## 5.0 两种 KV 管理方案
 
-vLLM 用固定大小的块 + 块表管理 KV；SGLang 用基数树做 token 级前缀索引。假设考场要给每份卷子准备草稿纸：
+vLLM 用固定大小的块 + 块表管理 KV；SGLang 用基数树做 token 级前缀索引。两者的核心差异在“分配单位”和“共享粒度”：
 
-**vLLM 的做法：固定页 + 页码目录**
+| 维度 | vLLM：块 + 块表 | SGLang：基数树 |
+|---|---|---|
+| 分配单位 | 固定大小 block（本章示例 16 token；0.34.0 默认 64） | 分页/槽位池，`page_size` 默认 1 |
+| 索引结构 | 逻辑块 → 物理块 | token 前缀 → KV 索引 |
+| 共享粒度 | 块级 | token 级（`page_size=1` 时） |
+| 碎片形态 | 块内碎片，无外部碎片 | 树节点开销，按 token 分配 |
+| 主要代价 | 共享粒度受块大小限制 | 树维护开销、公平性风险 |
 
-- 把笔记按固定格数装进标准活页纸（本章示例 16 格；vLLM 0.34.0 默认 64）；
-- 每页贴编号，纸堆里的页可以不连号；
-- 一张页码目录记录“第 1 段在 7 号页、第 2 段在 3 号页……”；
-- 两份卷子如果前几页完全一样，可以暂时共用同一页；
-- 要改其中一段，就把那一页复制一份再改；
-- 每页可能有空格（最后没写满），但不会出现“总空白够、却找不到连续三页”的问题。
-
-**SGLang 的做法：按前缀共享的笔记目录**
-
-- 把每份卷子的笔记从开头往后接进同一本目录；
-- 相同的开头共享前面那段笔记，分叉后各记各的；
-- 每段笔记记下它在草稿纸池里占哪些格子的索引；
-- 段长可变，任意长度的共享前缀都能复用；
-- 分支很多、前缀很长时，共享得非常细；
-- 但要维护一棵目录树，找位置、分叉、回收都需要额外操作。
-
-| 草稿纸方案 | 引擎 | 强项 | 代价 |
-|---|---|---|---|
-| 固定页 + 页码目录 | vLLM | 通用、简单、kernel 友好 | 共享粒度受固定页大小限制（本章示例 16 token） |
-| 共享笔记目录 + 树 | SGLang | token 级前缀复用、缓存感知调度（可选） | 树维护开销、公平性风险 |
-
-这个类比只强调“索引与共享方式”；SGLang 底层仍然需要活页纸/槽位来放 KV，只是它可以把共享粒度做到单个 token（`page_size=1` 时），而不是一整页。理解了这张表，后面的对比表就只是“细节展开”。
+SGLang 底层仍然需要块/槽位池来放 KV，基数树只是索引结构，不替代底层分配。理解了这张表，后面的对比表就只是“细节展开”。
 
 ---
 
@@ -45,23 +30,46 @@ vLLM 用固定大小的块 + 块表管理 KV；SGLang 用基数树做 token 级�
 
 两条路线的端到端差异可以压缩成图 5-1：
 
-```text
-vLLM:
-  请求 → FCFS/token budget 调度
-       → 固定大小块（本章示例 16 token；默认 64）
-       → block table: 逻辑块 → 物理块
-       → 块级哈希前缀缓存 + LRU
-       → PagedAttention kernel
-       → CUDA Graph / 多种 backend
-
-SGLang:
-  请求 → FCFS（默认）/ LPM / DFS-weight（可选）
-       → token 级 KV 池（page size 默认 1）
-       → radix tree: token 前缀 → KV 索引
-       → 节点分裂 + 引用计数 + LRU 叶子驱逐
-       → FlashInfer/FA3/FlashMLA 等 backend
-       → overlap scheduler + CUDA Graph
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 460" role="img" aria-labelledby="fig-5-1-title fig-5-1-desc">
+<title id="fig-5-1-title">vLLM 与 SGLang 的两条技术路线</title>
+<desc id="fig-5-1-desc">按调度、KV 单位、映射结构、缓存策略、注意力 kernel、执行优化六个环节对比两条路线。</desc>
+<text x="185" y="30" fill="var(--dg-blue)" font-size="14" text-anchor="middle" font-weight="600">vLLM</text>
+<text x="410" y="30" fill="var(--dg-muted)" font-size="12" text-anchor="middle">环节</text>
+<text x="635" y="30" fill="var(--dg-green)" font-size="14" text-anchor="middle" font-weight="600">SGLang</text>
+<rect x="40" y="56" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="84" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">FCFS / token budget 调度</text>
+<text x="410" y="84" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">调度</text>
+<rect x="490" y="56" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="84" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">FCFS / LPM / DFS-weight</text>
+<rect x="40" y="116" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="144" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">固定大小块（示例 16；默认 64）</text>
+<text x="410" y="144" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">KV 单位</text>
+<rect x="490" y="116" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="144" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">token 级 KV 池（page size 默认 1）</text>
+<rect x="40" y="176" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="204" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">block table：逻辑块 → 物理块</text>
+<text x="410" y="204" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">映射结构</text>
+<rect x="490" y="176" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="204" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">radix tree：token 前缀 → KV 索引</text>
+<rect x="40" y="236" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="264" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">块级哈希前缀缓存 + LRU</text>
+<text x="410" y="264" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">缓存策略</text>
+<rect x="490" y="236" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="264" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">节点分裂 + 引用计数 + 叶子 LRU</text>
+<rect x="40" y="296" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="324" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">PagedAttention kernel</text>
+<text x="410" y="324" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">注意力 kernel</text>
+<rect x="490" y="296" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="324" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">FlashInfer / FA3 / FlashMLA</text>
+<rect x="40" y="356" width="290" height="46" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="185" y="384" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">CUDA Graph / 多 backend</text>
+<text x="410" y="384" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">执行优化</text>
+<rect x="490" y="356" width="290" height="46" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="635" y="384" fill="var(--dg-fg)" font-size="11.5" text-anchor="middle" font-weight="600">overlap scheduler + CUDA Graph</text>
+<text x="410" y="444" fill="var(--dg-muted)" font-size="12" text-anchor="middle">两条路线不是互斥的：vLLM 也在补缓存感知调度，SGLang 也在完善通用块管理。</text>
+</svg>
+</figure>
 
 *图 5-1　vLLM 与 SGLang 的两条技术路线*
 
@@ -106,11 +114,44 @@ SGLang:
 
 vLLM 的 COW 发生在“共享块还有空位、某条序列要往这个空位继续写入”时（图 5-2）：
 
-```text
-A、B 共享块 9（只填了一半）
-B 要往块 9 的空位写 → 分配块 15，复制块 9 已有内容 → B 的块表改为 [..., 15]
-若块 9 已满：B 直接分配新块追加，不需要复制块 9
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 320" role="img" aria-labelledby="fig-5-2-title fig-5-2-desc">
+<title id="fig-5-2-title">块级 COW 与树节点共享的写入路径</title>
+<desc id="fig-5-2-desc">B 往共享的半满块 9 写入时，先分配新块 15、复制块 9 的内容，再改 B 的块表。</desc>
+<text x="160" y="40" fill="var(--dg-fg)" font-size="12" text-anchor="middle" font-weight="600">块 9（A、B 共享，ref = 2）</text>
+<rect x="60" y="58" width="200" height="56" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.3"/>
+<rect x="64" y="62" width="42" height="48" rx="5" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<rect x="114" y="62" width="42" height="48" rx="5" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<line x1="110" y1="64" x2="110" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="160" y1="64" x2="160" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="210" y1="64" x2="210" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<text x="160" y="134" fill="var(--dg-muted)" font-size="11" text-anchor="middle">已用 2 / 4 个槽位</text>
+<path d="M 260 86 H 400 V 200 H 448" fill="none" stroke="var(--dg-amber)" stroke-width="1.5"/>
+<path d="M 400 200 L 448 200" fill="none" stroke="var(--dg-amber)" stroke-width="1.5"/>
+<path d="M 448 200 L 441.0 203.0 L 441.0 197.0 Z" fill="var(--dg-amber)"/>
+<text x="270" y="76" fill="var(--dg-amber)" font-size="11.5" text-anchor="start" font-weight="600">B 写入新 token</text>
+<text x="550" y="40" fill="var(--dg-fg)" font-size="12" text-anchor="middle" font-weight="600">块 9（A，ref = 1）</text>
+<rect x="450" y="58" width="200" height="56" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.3"/>
+<rect x="454" y="62" width="42" height="48" rx="5" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<rect x="504" y="62" width="42" height="48" rx="5" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<line x1="500" y1="64" x2="500" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="550" y1="64" x2="550" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="600" y1="64" x2="600" y2="108" stroke="var(--dg-line)" stroke-width="1"/>
+<text x="550" y="162" fill="var(--dg-fg)" font-size="12" text-anchor="middle" font-weight="600">块 15（B，新分配）</text>
+<rect x="450" y="180" width="200" height="56" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.3"/>
+<rect x="454" y="184" width="42" height="48" rx="5" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<rect x="504" y="184" width="42" height="48" rx="5" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<line x1="500" y1="186" x2="500" y2="230" stroke="var(--dg-line)" stroke-width="1"/>
+<rect x="554" y="184" width="42" height="48" rx="5" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<line x1="550" y1="186" x2="550" y2="230" stroke="var(--dg-line)" stroke-width="1"/>
+<line x1="600" y1="186" x2="600" y2="230" stroke="var(--dg-line)" stroke-width="1"/>
+<path d="M 670 114 L 670 178" fill="none" stroke="var(--dg-amber)" stroke-width="1.5"/>
+<path d="M 670 178 L 667.0 171.0 L 673.0 171.0 Z" fill="var(--dg-amber)"/>
+<text x="682" y="150" fill="var(--dg-amber)" font-size="11" text-anchor="start">复制 9 的内容</text>
+<text x="40" y="276" fill="var(--dg-fg)" font-size="12" text-anchor="start" font-weight="600">B 的块表：[…, 9] → […, 15]；A 的块表不变。</text>
+<text x="410" y="304" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">若块 9 已满，B 直接分配新块追加，不需要复制块 9。</text>
+</svg>
+</figure>
 
 *图 5-2　块级 COW 与树节点共享的写入路径*
 
@@ -597,7 +638,7 @@ vLLM 的分布式生态更“通用”，与 Ray、KServe、llm-d 等集成多�
 - 差异是否重要，取决于共享前缀比例、对齐、分支数、缓存压力、输出长度、SLO。
 - 选型不要背结论，要用自己的 workload 做对照实验（第 7、8 章）。
 
-> **用大白话再说一遍**：vLLM 像固定大小的活页纸，整齐、通用、好管理；SGLang 像共享笔记目录树，相同前缀共享得细、找笔记快，但树要维护。卷子（请求）前缀越相似、共享越多，目录树越有优势；如果每份卷子都完全不一样，活页纸反而更省心。
+> **本章要点**：vLLM 以固定大小块 + 块表做块级管理，SGLang 以基数树做 token 级前缀索引；差异主要体现在共享粒度、碎片形态、树维护开销与调度策略。是否重要取决于共享前缀比例、对齐、分支数、缓存压力、输出长度与 SLO，最终要用自己的 workload 做对照实验。
 
 ---
 

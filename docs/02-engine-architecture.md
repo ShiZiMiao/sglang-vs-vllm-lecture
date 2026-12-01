@@ -2,49 +2,73 @@
 
 > **本章目标**：在进入 vLLM 与 SGLang 的细节之前，先建立一套“引擎无关”的通用架构。之后你会发现，两个引擎的差异主要是同一组模块里的数据结构与策略不同。
 >
-> **先修知识**：[第 0 章](00-prerequisites.md) 的 token/GPU 直觉、[第 1 章](01-foundations.md) 的 prefill/decode 与 KV Cache。忘了也没关系，本章会用“考场/教务系统”类比重新串一遍。
+> **先修知识**：[第 0 章](00-prerequisites.md) 的 token/GPU 直觉、[第 1 章](01-foundations.md) 的 prefill/decode 与 KV Cache。忘了也没关系，本章会按请求生命周期重新串一遍。
 >
-> **一句话概括**：推理引擎 = 一个专门服务 LLM 请求的“考场”：接卷窗口收下卷子、监考排卷、草稿纸管理员管 KV、考生大脑做前向、誊写员流式交卷。
+> **一句话概括**：推理引擎由 API/Frontend、Processor、Scheduler、KV Cache Manager、Executor、Sampler、Output Processor 七类组件组成，负责把请求变成 token、调度执行并流式返回。
 >
-> **给零基础同学**：本章会出现很多组件名，不要试图一次记住。先记住“一份卷子从进考场到交卷经过哪些人”，再看每个人具体做什么。
+> **给零基础同学**：本章会出现很多组件名，不要试图一次记住。先记住“一条请求从接收到返回经过哪些组件”，再看每个组件具体做什么。
 
 ---
 
-## 2.0 先用考场/教务系统类比理解整个引擎
+## 2.0 推理引擎的组件与请求路径
 
-推理引擎通常由七类组件组成：API/Frontend、Processor/Tokenizer、Scheduler、KV Cache Manager、Executor/Worker、Sampler、Output Processor。把推理引擎想成一个考场/教务系统（图 2-1）：
+推理引擎通常由七类组件组成：API/Frontend、Processor/Tokenizer、Scheduler、KV Cache Manager、Executor/Worker、Sampler、Output Processor（图 2-1）：
 
-```text
-卷子（用户请求）
-   │
-   ▼
-接卷窗口（API/Frontend）── 收下卷子、验身份、交给监考
-   │
-   ▼
-监考/排卷（Scheduler）──── 决定先答哪份、每份答多少、什么时候加卷
-   │
-   ├──▶ 草稿纸管理员（KV Cache Manager）── 记录每份卷子的笔记放哪、哪些笔记可共享
-   │
-   ▼
-考生大脑（Executor/Worker/ModelRunner）── 真正作答（GPU 前向）
-   │
-   ▼
-誊写/收卷员（Output Processor/Detokenizer）── 把答案整理好、流式交卷
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 490" role="img" aria-labelledby="fig-2-1-title fig-2-1-desc">
+<title id="fig-2-1-title">推理引擎的组件与请求路径</title>
+<desc id="fig-2-1-desc">请求依次经过 API、Processor、Scheduler、Executor、Sampler、Output Processor；Scheduler 在每一步调用 KV Cache Manager。</desc>
+<rect x="40" y="30" width="380" height="62" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="230" y="54" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">API / Frontend</text>
+<text x="230" y="75" fill="var(--dg-muted)" font-size="12" text-anchor="middle">接收、鉴权、解析参数、管理连接</text>
+<rect x="40" y="104" width="380" height="62" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="230" y="128" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Processor / Tokenizer</text>
+<text x="230" y="149" fill="var(--dg-muted)" font-size="12" text-anchor="middle">套 chat template，文本 → token ID</text>
+<path d="M 230 92 L 230 102" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 230 102 L 226.5 94.0 L 233.5 94.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="178" width="380" height="62" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="230" y="202" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Scheduler</text>
+<text x="230" y="223" fill="var(--dg-muted)" font-size="12" text-anchor="middle">准入、组批、分配 token budget</text>
+<path d="M 230 166 L 230 176" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 230 176 L 226.5 168.0 L 233.5 168.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="252" width="380" height="62" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="230" y="276" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Executor / Worker / ModelRunner</text>
+<text x="230" y="297" fill="var(--dg-muted)" font-size="12" text-anchor="middle">把逻辑 batch 变成 GPU 张量，执行前向</text>
+<path d="M 230 240 L 230 250" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 230 250 L 226.5 242.0 L 233.5 242.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="326" width="380" height="62" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="230" y="350" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Sampler</text>
+<text x="230" y="371" fill="var(--dg-muted)" font-size="12" text-anchor="middle">从 logits 采样下一个 token</text>
+<path d="M 230 314 L 230 324" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 230 324 L 226.5 316.0 L 233.5 316.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="400" width="380" height="62" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="230" y="424" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Output Processor / Detokenizer</text>
+<text x="230" y="445" fill="var(--dg-muted)" font-size="12" text-anchor="middle">停止判断、增量 detokenize、流式返回</text>
+<path d="M 230 388 L 230 398" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 230 398 L 226.5 390.0 L 233.5 390.0 Z" fill="var(--dg-line)"/>
+<rect x="500" y="178" width="290" height="62" rx="9" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.4"/>
+<text x="645" y="202" fill="var(--dg-blue)" font-size="14.5" text-anchor="middle" font-weight="600">KV Cache Manager</text>
+<text x="645" y="223" fill="var(--dg-muted)" font-size="12" text-anchor="middle">分配、共享、前缀匹配、回收</text>
+<path d="M 420 209 L 498 209" fill="none" stroke="var(--dg-blue)" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M 498 209 L 490.0 212.5 L 490.0 205.5 Z" fill="var(--dg-blue)"/>
+<text x="459" y="200" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle">调用</text>
+<text x="410" y="478" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">KV Cache Manager 不是串行步骤，而是 Scheduler 每一步调用的资源管理器。</text>
+</svg>
+</figure>
 
-*图 2-1　推理引擎的考场类比*
+*图 2-1　推理引擎的组件与请求路径*
 
-*表 2-1　考场类比与引擎组件*
+*表 2-1　推理引擎的七类组件*
 
-| 考场角色/环节 | 引擎组件 | 一句话职责 |
+| 组件 | 职责 | 关键数据 |
 |---|---|---|
-| 接卷窗口 | API / Frontend | 收下卷子、验身份、解析参数、管理连接 |
-| 题目录入 | Processor / Tokenizer | 文本 → token，套答题模板 |
-| 监考 / 排卷 | Scheduler | 每一步决定哪份答、哪份停、答多少 |
-| 草稿纸管理员 | KV Cache Manager | 分配/共享/回收草稿纸 |
-| 考生大脑 | Executor / Worker / ModelRunner | 在 GPU 上执行模型前向 |
-| 落笔 | Sampler / Logits Processor | 从概率里选下一个 token |
-| 誊写 / 收卷员 | Output Processor / Detokenizer | 判断停止、还原文本、流式交卷 |
+| API / Frontend | 接收请求、鉴权、解析参数、管理连接 | Request 元数据 |
+| Processor / Tokenizer | 套模板、文本 → token | token ID 序列 |
+| Scheduler | 组批、token budget、抢占 | Batch 计划 |
+| KV Cache Manager | 分配/共享/回收 KV | block table / slot 映射 |
+| Executor / Worker / ModelRunner | 执行模型前向 | logits |
+| Sampler / Logits Processor | 从概率分布采样 | 下一个 token |
+| Output Processor / Detokenizer | 停止判断、detokenize、流式返回 | 文本增量 |
 
 这张表就是本章的“地图”。下面逐个展开。
 
@@ -95,25 +119,47 @@ Request 是“用户视角”的对象，生命周期跨越整个生成过程。
 
 一条请求在引擎中的典型状态迁移如图 2-2 所示：
 
-```text
-                 ┌──────────────────────────────────────────┐
-                 │                                          │
-   到达           ▼           被调度                         │
- ───────▶ [WAITING] ──────────────────▶ [RUNNING: PREFILL]  │
-              ▲                              │              │
-              │                              │ 首 token 产出 │
-              │                              ▼              │
-              │                        [RUNNING: DECODE]    │
-              │                              │              │
-              │        被抢占（显存不足）      │ 停止条件满足  │
-              └──────────────────────────────┘              │
-                                                             ▼
-                                                        [FINISHED]
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 380" role="img" aria-labelledby="fig-2-2-title fig-2-2-desc">
+<title id="fig-2-2-title">请求的生命周期状态机</title>
+<desc id="fig-2-2-desc">请求从 WAITING 进入 PREFILL，首 token 后进入 DECODE；满足停止条件进入 FINISHED，被抢占则回到 WAITING。</desc>
+<rect x="60" y="150" width="180" height="64" rx="10" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.4"/>
+<text x="150" y="177" fill="var(--dg-blue)" font-size="14" text-anchor="middle" font-weight="600">WAITING</text>
+<text x="150" y="198" fill="var(--dg-muted)" font-size="12" text-anchor="middle">排队等待调度</text>
+<rect x="320" y="60" width="180" height="64" rx="10" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.4"/>
+<text x="410" y="87" fill="var(--dg-amber)" font-size="13.5" text-anchor="middle" font-weight="600">RUNNING: PREFILL</text>
+<text x="410" y="108" fill="var(--dg-muted)" font-size="12" text-anchor="middle">处理 prompt</text>
+<rect x="580" y="150" width="180" height="64" rx="10" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.4"/>
+<text x="670" y="177" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">RUNNING: DECODE</text>
+<text x="670" y="198" fill="var(--dg-muted)" font-size="12" text-anchor="middle">逐 token 生成</text>
+<rect x="580" y="290" width="180" height="64" rx="10" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.4"/>
+<text x="670" y="317" fill="var(--dg-violet)" font-size="14" text-anchor="middle" font-weight="600">FINISHED</text>
+<text x="670" y="338" fill="var(--dg-muted)" font-size="12" text-anchor="middle">结束并释放资源</text>
+<text x="28" y="176" fill="var(--dg-muted)" font-size="12" text-anchor="middle">到达</text>
+<path d="M 28 186 L 58 186" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 58 186 L 50.0 189.5 L 50.0 182.5 Z" fill="var(--dg-line)"/>
+<path d="M 150 150 V 92 H 318" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 300 92 L 318 92" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 318 92 L 310.0 95.5 L 310.0 88.5 Z" fill="var(--dg-line)"/>
+<text x="235" y="84" fill="var(--dg-muted)" font-size="12" text-anchor="middle">被调度</text>
+<path d="M 500 92 H 540 V 182 H 578" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 560 182 L 578 182" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 578 182 L 570.0 185.5 L 570.0 178.5 Z" fill="var(--dg-line)"/>
+<text x="548" y="134" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">首 token 产出</text>
+<path d="M 670 214 L 670 288" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 670 288 L 666.5 280.0 L 673.5 280.0 Z" fill="var(--dg-line)"/>
+<text x="680" y="254" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">停止条件满足</text>
+<path d="M 580 196 H 560 V 270 H 150 V 216" fill="none" stroke="var(--dg-red)" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M 150 240 L 150 216" fill="none" stroke="var(--dg-red)" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M 150 216 L 153.5 224.0 L 146.5 224.0 Z" fill="var(--dg-red)"/>
+<text x="365" y="262" fill="var(--dg-red)" font-size="11.5" text-anchor="middle">被抢占（显存不足）</text>
+<text x="410" y="372" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">抢占后回到 WAITING：recompute 丢弃 KV 重新 prefill；swap 把 KV 换出到 CPU 再换入。</text>
+</svg>
+</figure>
 
 *图 2-2　请求的生命周期状态机*
 
-### 2.2.0 把状态图翻译成大白话：一条请求的 12 步
+### 2.2.0 一条请求的 12 步
 
 | 步骤 | 发生什么 | 负责组件 | 主要硬件 |
 |---|---|---|---|
@@ -146,37 +192,49 @@ Request 是“用户视角”的对象，生命周期跨越整个生成过程。
 
 把任意一个推理引擎拆开，通常都能找到下面这些组件（图 2-3）。不同引擎可能合并或拆分它们，但职责基本一致。
 
-```text
-┌────────────────────────────────────────────────────────────────────┐
-│                          API / Frontend                            │
-│  HTTP、OpenAI 协议、鉴权、限流、请求校验、流式响应                    │
-└───────────────────────────────┬────────────────────────────────────┘
-                                │
-┌───────────────────────────────▼────────────────────────────────────┐
-│                     Processor / Tokenizer                          │
-│  文本→token、chat template、多模态预处理、停止条件解析               │
-└───────────────────────────────┬────────────────────────────────────┘
-                                │
-┌───────────────────────────────▼────────────────────────────────────┐
-│                         Scheduler                                  │
-│  准入、组批、prefill/decode 混合、抢占、优先级、token budget         │
-└───────────────┬────────────────────────────────────┬───────────────┘
-                │                                    │
-┌───────────────▼──────────────┐      ┌──────────────▼───────────────┐
-│      KV Cache Manager        │      │        Executor              │
-│  分配、共享、前缀匹配、驱逐    │      │  Worker / ModelRunner / TP   │
-└───────────────┬──────────────┘      └──────────────┬───────────────┘
-                │                                    │
-                │                      ┌─────────────▼───────────────┐
-                │                      │   Model + Attention Backend │
-                │                      │  GEMM、Attention、MoE、采样   │
-                │                      └─────────────┬───────────────┘
-                │                                    │
-┌───────────────▼────────────────────────────────────▼───────────────┐
-│                    Output Processor / Detokenizer                  │
-│  停止判断、增量 detokenize、流式返回、用量统计、指标上报             │
-└────────────────────────────────────────────────────────────────────┘
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 575" role="img" aria-labelledby="fig-2-3-title fig-2-3-desc">
+<title id="fig-2-3-title">推理引擎的七大组件</title>
+<desc id="fig-2-3-desc">引擎分为 API、Processor、Scheduler、KV Cache Manager、Executor、Model 与 Attention Backend、Output Processor 七类组件。</desc>
+<rect x="40" y="30" width="740" height="62" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="410" y="54" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">API / Frontend</text>
+<text x="410" y="75" fill="var(--dg-muted)" font-size="12" text-anchor="middle">HTTP / OpenAI 协议、鉴权、限流、请求校验、流式响应</text>
+<rect x="40" y="112" width="740" height="62" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="410" y="136" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Processor / Tokenizer</text>
+<text x="410" y="157" fill="var(--dg-muted)" font-size="12" text-anchor="middle">文本 → token、chat template、多模态预处理、停止条件解析</text>
+<rect x="40" y="194" width="740" height="62" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="410" y="218" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Scheduler</text>
+<text x="410" y="239" fill="var(--dg-muted)" font-size="12" text-anchor="middle">准入、组批、prefill/decode 混合、抢占、优先级、token budget</text>
+<path d="M 410 92 L 410 110" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 410 110 L 406.5 102.0 L 413.5 102.0 Z" fill="var(--dg-line)"/>
+<path d="M 410 174 L 410 192" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 410 192 L 406.5 184.0 L 413.5 184.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="286" width="350" height="70" rx="9" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.4"/>
+<text x="215" y="312" fill="var(--dg-blue)" font-size="14" text-anchor="middle" font-weight="600">KV Cache Manager</text>
+<text x="215" y="334" fill="var(--dg-muted)" font-size="12" text-anchor="middle">分配、共享、前缀匹配、驱逐</text>
+<rect x="430" y="286" width="350" height="70" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.4"/>
+<text x="605" y="312" fill="var(--dg-green)" font-size="14" text-anchor="middle" font-weight="600">Executor</text>
+<text x="605" y="334" fill="var(--dg-muted)" font-size="12" text-anchor="middle">Worker / ModelRunner / TP</text>
+<rect x="430" y="380" width="350" height="70" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.4"/>
+<text x="605" y="406" fill="var(--dg-green)" font-size="14" text-anchor="middle" font-weight="600">Model + Attention Backend</text>
+<text x="605" y="428" fill="var(--dg-muted)" font-size="12" text-anchor="middle">GEMM、Attention、MoE、采样（Sampler）</text>
+<path d="M 410 256 V 270 H 215 V 284" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 215 272 L 215 284" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 215 284 L 211.5 276.0 L 218.5 276.0 Z" fill="var(--dg-line)"/>
+<path d="M 410 256 V 270 H 605 V 284" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 605 272 L 605 284" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 605 284 L 601.5 276.0 L 608.5 276.0 Z" fill="var(--dg-line)"/>
+<path d="M 605 356 L 605 378" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 605 378 L 601.5 370.0 L 608.5 370.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="486" width="740" height="62" rx="9" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.4"/>
+<text x="410" y="510" fill="var(--dg-violet)" font-size="14.5" text-anchor="middle" font-weight="600">Output Processor / Detokenizer</text>
+<text x="410" y="531" fill="var(--dg-muted)" font-size="12" text-anchor="middle">停止判断、增量 detokenize、流式返回、用量统计、指标上报</text>
+<path d="M 215 356 L 215 484" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 215 484 L 211.5 476.0 L 218.5 476.0 Z" fill="var(--dg-line)"/>
+<path d="M 605 450 L 605 484" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 605 484 L 601.5 476.0 L 608.5 476.0 Z" fill="var(--dg-line)"/>
+</svg>
+</figure>
 
 *图 2-3　推理引擎的七大组件*
 
@@ -278,31 +336,56 @@ Request 是“用户视角”的对象，生命周期跨越整个生成过程。
 
 把上面的组件串起来，一次调度-执行循环大致如图 2-4 所示：
 
-```text
-┌─────────────┐     ┌──────────────┐     ┌─────────────────┐
-│  Scheduler  │────▶│ SchedulerOutput│────▶│  ModelRunner    │
-│ 选序列/算预算 │     │ 序列、token数、│     │ 构造 GPU 输入    │
-└─────────────┘     │ KV 块表        │     └────────┬────────┘
-                    └──────────────┘              │
-                                                   ▼
-                                        ┌─────────────────────┐
-                                        │ Model Forward       │
-                                        │ Embedding → Layers  │
-                                        │ → Attention → MLP   │
-                                        │ → Logits            │
-                                        └──────────┬──────────┘
-                                                   ▼
-                                        ┌─────────────────────┐
-                                        │ Sampler             │
-                                        │ 温度/top-p/约束 mask │
-                                        └──────────┬──────────┘
-                                                   ▼
-                                        ┌─────────────────────┐
-                                        │ Output Processor    │
-                                        │ 停止判断/detokenize  │
-                                        │ 流式返回/释放资源    │
-                                        └─────────────────────┘
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 545" role="img" aria-labelledby="fig-2-4-title fig-2-4-desc">
+<title id="fig-2-4-title">一次 iteration 的数据流</title>
+<desc id="fig-2-4-desc">Scheduler 产出 SchedulerOutput，ModelRunner 准备输入并执行前向，Sampler 采样，Output Processor 输出结果，然后进入下一个 iteration。</desc>
+<rect x="140" y="34" width="480" height="60" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="380" y="57" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Scheduler</text>
+<text x="380" y="78" fill="var(--dg-muted)" font-size="12" text-anchor="middle">选序列、算 token budget</text>
+<circle cx="660" cy="64" r="13" fill="var(--dg-blue)"/>
+<text x="660" y="69" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">1</text>
+<rect x="140" y="112" width="480" height="60" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="380" y="135" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">SchedulerOutput</text>
+<text x="380" y="156" fill="var(--dg-muted)" font-size="12" text-anchor="middle">序列 ID、token 数、KV 块表</text>
+<circle cx="660" cy="142" r="13" fill="var(--dg-blue)"/>
+<text x="660" y="147" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">2</text>
+<path d="M 380 94 L 380 110" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 380 110 L 376.5 102.0 L 383.5 102.0 Z" fill="var(--dg-line)"/>
+<rect x="140" y="190" width="480" height="60" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="380" y="213" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">ModelRunner</text>
+<text x="380" y="234" fill="var(--dg-muted)" font-size="12" text-anchor="middle">构造 input_ids / positions / slot_mapping</text>
+<circle cx="660" cy="220" r="13" fill="var(--dg-blue)"/>
+<text x="660" y="225" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">3</text>
+<path d="M 380 172 L 380 188" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 380 188 L 376.5 180.0 L 383.5 180.0 Z" fill="var(--dg-line)"/>
+<rect x="140" y="268" width="480" height="60" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="380" y="291" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Model Forward</text>
+<text x="380" y="312" fill="var(--dg-muted)" font-size="12" text-anchor="middle">Embedding → Layers → Attention → MLP → Logits</text>
+<circle cx="660" cy="298" r="13" fill="var(--dg-blue)"/>
+<text x="660" y="303" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">4</text>
+<path d="M 380 250 L 380 266" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 380 266 L 376.5 258.0 L 383.5 258.0 Z" fill="var(--dg-line)"/>
+<rect x="140" y="346" width="480" height="60" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="380" y="369" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Sampler</text>
+<text x="380" y="390" fill="var(--dg-muted)" font-size="12" text-anchor="middle">温度 / top-p / 约束 mask</text>
+<circle cx="660" cy="376" r="13" fill="var(--dg-blue)"/>
+<text x="660" y="381" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">5</text>
+<path d="M 380 328 L 380 344" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 380 344 L 376.5 336.0 L 383.5 336.0 Z" fill="var(--dg-line)"/>
+<rect x="140" y="424" width="480" height="60" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<text x="380" y="447" fill="var(--dg-fg)" font-size="14.5" text-anchor="middle" font-weight="600">Output Processor</text>
+<text x="380" y="468" fill="var(--dg-muted)" font-size="12" text-anchor="middle">停止判断 / detokenize / 流式返回 / 释放资源</text>
+<circle cx="660" cy="454" r="13" fill="var(--dg-blue)"/>
+<text x="660" y="459" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">6</text>
+<path d="M 380 406 L 380 422" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 380 422 L 376.5 414.0 L 383.5 414.0 Z" fill="var(--dg-line)"/>
+<path d="M 140 484 H 40 V 64 H 138" fill="none" stroke="var(--dg-violet)" stroke-width="1.5" stroke-dasharray="6 4"/>
+<path d="M 80 64 L 138 64" fill="none" stroke="var(--dg-violet)" stroke-width="1.5" stroke-dasharray="6 4"/>
+<path d="M 138 64 L 130.0 67.5 L 130.0 60.5 Z" fill="var(--dg-violet)"/>
+<text x="24" y="274" fill="var(--dg-violet)" font-size="11.5" text-anchor="middle" transform="rotate(-90 24 274)">下一个 iteration</text>
+</svg>
+</figure>
 
 *图 2-4　一次 iteration 的数据流*
 
@@ -390,24 +473,83 @@ D: 300 token（prefill）
 
 把 KV Cache 切成固定大小的 **块（block/page）**，例如每块 16 个 token（图 2-5；vLLM 0.34.0 的默认块大小是 64，这里用 16 便于手算）：
 
-```text
-逻辑视图（每条序列连续）          物理视图（GPU 显存中的块池）
-
-序列 A: [块0][块1][块2]          物理块 7  ← 块0
-序列 B: [块0][块1]               物理块 3  ← 块1
-                                 物理块 9  ← 块2
-                                 物理块 1  ← B 的块0
-                                 物理块 5  ← B 的块1
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 320" role="img" aria-labelledby="fig-2-5-title fig-2-5-desc">
+<title id="fig-2-5-title">逻辑视图与物理视图</title>
+<desc id="fig-2-5-desc">序列的逻辑块是连续的，但块表把它们映射到显存块池中任意、分散的物理块。</desc>
+<text x="40" y="26" fill="var(--dg-fg)" font-size="13" text-anchor="start" font-weight="600">逻辑视图（连续）</text>
+<text x="480" y="26" fill="var(--dg-fg)" font-size="13" text-anchor="start" font-weight="600">物理视图（分散在块池中）</text>
+<text x="40" y="80" fill="var(--dg-fg)" font-size="13" text-anchor="start" font-weight="600">序列 A</text>
+<rect x="120" y="62" width="50" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="145" y="85" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle" font-weight="600">块 0</text>
+<rect x="180" y="62" width="50" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="205" y="85" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle" font-weight="600">块 1</text>
+<rect x="240" y="62" width="50" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="265" y="85" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle" font-weight="600">块 2</text>
+<text x="40" y="148" fill="var(--dg-fg)" font-size="13" text-anchor="start" font-weight="600">序列 B</text>
+<rect x="120" y="130" width="50" height="36" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="145" y="153" fill="var(--dg-green)" font-size="11.5" text-anchor="middle" font-weight="600">块 0</text>
+<rect x="180" y="130" width="50" height="36" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="205" y="153" fill="var(--dg-green)" font-size="11.5" text-anchor="middle" font-weight="600">块 1</text>
+<path d="M 300 112 L 478 112" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 478 112 L 469.0 116.0 L 469.0 108.0 Z" fill="var(--dg-line)"/>
+<text x="389" y="100" fill="var(--dg-muted)" font-size="12" text-anchor="middle">块表映射</text>
+<rect x="480" y="44" width="310" height="196" rx="10" fill="none" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="490" y="62" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">物理块池</text>
+<rect x="505" y="74" width="70" height="40" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="540" y="100" fill="var(--dg-blue)" font-size="13" text-anchor="middle" font-weight="600">3</text>
+<rect x="595" y="74" width="70" height="40" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="630" y="100" fill="var(--dg-blue)" font-size="13" text-anchor="middle" font-weight="600">9</text>
+<rect x="685" y="74" width="70" height="40" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="720" y="100" fill="var(--dg-green)" font-size="13" text-anchor="middle" font-weight="600">1</text>
+<rect x="505" y="140" width="70" height="40" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="540" y="166" fill="var(--dg-green)" font-size="13" text-anchor="middle" font-weight="600">5</text>
+<rect x="595" y="140" width="70" height="40" rx="7" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="630" y="166" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle" font-weight="600">空闲</text>
+<rect x="685" y="140" width="70" height="40" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="720" y="166" fill="var(--dg-blue)" font-size="13" text-anchor="middle" font-weight="600">7</text>
+<circle cx="500" cy="272" r="6" fill="var(--dg-blue)"/>
+<text x="514" y="276" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">序列 A 的物理块</text>
+<circle cx="650" cy="272" r="6" fill="var(--dg-green)"/>
+<text x="664" y="276" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">序列 B 的物理块</text>
+<text x="410" y="306" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">逻辑上连续；物理上由块表映射到任意空闲块，因此可以分散、共享。</text>
+</svg>
+</figure>
 
 *图 2-5　逻辑视图与物理视图*
 
 每条序列维护一张 **块表（block table）**（图 2-6）：
 
-```text
-序列 A 的块表: [7, 3, 9]
-序列 B 的块表: [1, 5]
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 235" role="img" aria-labelledby="fig-2-6-title fig-2-6-desc">
+<title id="fig-2-6-title">每条序列维护一张块表</title>
+<desc id="fig-2-6-desc">序列 A 的块表是 [7, 3, 9]，序列 B 的块表是 [1, 5]。</desc>
+<text x="240" y="34" fill="var(--dg-muted)" font-size="12" text-anchor="middle">逻辑块 0</text>
+<text x="400" y="34" fill="var(--dg-muted)" font-size="12" text-anchor="middle">逻辑块 1</text>
+<text x="560" y="34" fill="var(--dg-muted)" font-size="12" text-anchor="middle">逻辑块 2</text>
+<text x="40" y="88" fill="var(--dg-fg)" font-size="13.5" text-anchor="start" font-weight="600">序列 A</text>
+<rect x="180" y="58" width="120" height="56" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="240" y="79" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">物理块</text>
+<text x="240" y="100" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="600">7</text>
+<rect x="340" y="58" width="120" height="56" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="400" y="79" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">物理块</text>
+<text x="400" y="100" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="600">3</text>
+<rect x="500" y="58" width="120" height="56" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="560" y="79" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">物理块</text>
+<text x="560" y="100" fill="var(--dg-blue)" font-size="15" text-anchor="middle" font-weight="600">9</text>
+<text x="40" y="168" fill="var(--dg-fg)" font-size="13.5" text-anchor="start" font-weight="600">序列 B</text>
+<rect x="180" y="138" width="120" height="56" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="240" y="159" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">物理块</text>
+<text x="240" y="180" fill="var(--dg-green)" font-size="15" text-anchor="middle" font-weight="600">1</text>
+<rect x="340" y="138" width="120" height="56" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="400" y="159" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">物理块</text>
+<text x="400" y="180" fill="var(--dg-green)" font-size="15" text-anchor="middle" font-weight="600">5</text>
+<rect x="500" y="138" width="120" height="56" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="560" y="159" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">物理块</text>
+<text x="560" y="180" fill="var(--dg-muted)" font-size="13" text-anchor="middle" font-weight="600">—</text>
+<text x="410" y="224" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">块表本身只是元数据；真正占显存的是块池里的物理块。</text>
+</svg>
+</figure>
 
 *图 2-6　每条序列维护一张块表*
 
@@ -510,15 +652,15 @@ vLLM V1 主要使用 recompute；SGLang 也以 recompute 为主，并可通过�
 
 ## 2.7 分布式并行：一张卡放不下之后
 
-### 2.7.0 先用“小组作业”理解三个通信词
+### 2.7.0 三个通信原语
 
-分布式里经常出现 all-reduce、all-gather、all-to-all。先用小组作业类比：
+分布式里经常出现 all-reduce、all-gather、all-to-all：
 
-| 通信 | 小组作业类比 | 技术上做什么 |
+| 通信 | 技术上做什么 | 典型场景 |
 |---|---|---|
-| **all-reduce** | 每个人算一个分数，把所有人的分数加起来，再把总分告诉每个人 | 所有 GPU 的向量按元素求和，结果广播给所有 GPU |
-| **all-gather** | 每人写报告的一章，最后把各章拼成完整报告，发给每个人 | 每个 GPU 收集所有 GPU 的分片，拼成完整张量 |
-| **all-to-all** | 每人把不同的章节发给不同同学，每个人收到自己需要的部分 | 每个 GPU 向其他 GPU 发送不同的数据块 |
+| **all-reduce** | 所有 GPU 的向量按元素求和，结果广播给所有 GPU | TP 每层末尾汇总部分和 |
+| **all-gather** | 每个 GPU 收集所有 GPU 的分片，拼成完整张量 | 收集分片权重或激活 |
+| **all-to-all** | 每个 GPU 向其他 GPU 发送不同的数据块 | EP 路由 token 到专家 |
 
 TP 每层末尾通常要 all-reduce（把各卡的部分和加起来）；EP 路由专家时要 all-to-all（把 token 发给持有对应专家的 GPU）。通信不是免费的，NVLink/RDMA 的带宽和延迟会直接影响并行效率。
 
@@ -679,7 +821,7 @@ PD 分离适合两阶段资源需求差异大、需要独立扩缩容的场景�
 - 分布式：TP/PP/DP/EP/SP/CP/PD，各有适用场景与代价。
 - vLLM 与 SGLang 共享 continuous batching 与 paged/varlen attention 的血脉，主要差异在 **KV 数据结构、调度策略与前端可编程性**。
 
-> **用大白话再说一遍**：引擎像一套考场/教务系统。接卷窗口收下卷子，监考决定先答哪份、每份答多少，草稿纸管理员记录每份卷子的笔记放哪、哪些笔记能共享，考生大脑作答，誊写员把答案交出去。PagedAttention 管“草稿纸怎么分”，RadixAttention 在分好的草稿纸池上建“前缀索引”，continuous batching 是“哪份答完哪份交卷、空出的桌面立刻补下一份”的排卷方式。
+> **本章要点**：推理引擎可拆成 API、Processor、Scheduler、KV Cache Manager、Executor、Sampler、Output Processor 七类组件；一次请求按“接收 → 分词 → 调度 → KV 分配 → 前向 → 采样 → detokenize → 回收”流转。核心设计问题是 KV 管理、调度、执行、分布式与可编程性。
 
 ---
 

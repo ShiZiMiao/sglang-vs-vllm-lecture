@@ -109,49 +109,75 @@ vllm/
 
 完整调用链如图 9-1 所示：
 
-```text
-POST /v1/chat/completions
-  │
-  ▼
-vllm/entrypoints/openai/api_server.py
-  │  解析 OpenAI 请求，构造 ChatCompletionRequest
-  ▼
-OpenAIServingChat.create_chat_completion()
-  │  套 chat template、校验参数
-  ▼
-AsyncLLM.generate()
-  │  生成 request_id，注册输出队列
-  ▼
-EngineCore.add_request()          ← 跨进程 ZMQ
-  │  请求进入 waiting 队列
-  ▼
-Scheduler.schedule()              ← 每个 iteration 调用
-  │  产出 SchedulerOutput：
-  │    - 本步要跑的请求
-  │    - 每条请求的 num_scheduled_tokens
-  │    - 新分配的 KV blocks
-  ▼
-Executor.execute_model(SchedulerOutput)
-  │
-  ▼
-GPUWorker.execute_model()
-  │
-  ▼
-GPUModelRunner.execute_model()
-  │  构造 input_ids / positions / slot_mapping / block_tables
-  │  调用 model.forward()
-  ▼
-Model.forward() → AttentionBackend → Sampler
-  │
-  ▼
-EngineCoreOutput
-  │  ZMQ 回传
-  ▼
-OutputProcessor.process_outputs()
-  │  停止判断、增量 detokenize
-  ▼
-AsyncLLM 输出队列 → SSE 流
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 790" role="img" aria-labelledby="fig-9-1-title fig-9-1-desc">
+<title id="fig-9-1-title">vLLM 一次请求的完整调用链</title>
+<desc id="fig-9-1-desc">从 HTTP 入口、OpenAIServingChat、AsyncLLM、EngineCore、Scheduler，到 GPU Worker 和 OutputProcessor。</desc>
+<rect x="40" y="30" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="56" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">POST /v1/chat/completions</text>
+<text x="560" y="46" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">OpenAI 兼容入口</tspan></text>
+<rect x="40" y="88" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="114" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">vllm/entrypoints/openai/api_server.py</text>
+<text x="560" y="104" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">解析请求，构造</tspan><tspan x="560" dy="14" fill="var(--dg-muted)" font-size="11">ChatCompletionRequest</tspan></text>
+<path d="M 290 72 L 290 86" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 86 L 287.5 80.0 L 292.5 80.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="146" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="172" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">OpenAIServingChat.create_chat_completion()</text>
+<text x="560" y="162" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">套 chat template、校验参数</tspan></text>
+<path d="M 290 130 L 290 144" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 144 L 287.5 138.0 L 292.5 138.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="204" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="230" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">AsyncLLM.generate()</text>
+<text x="560" y="220" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">生成 request_id，注册输出队列</tspan></text>
+<path d="M 290 188 L 290 202" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 202 L 287.5 196.0 L 292.5 196.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="262" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="288" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">EngineCore.add_request()  ← ZMQ</text>
+<text x="560" y="278" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">跨进程 ZMQ；进入 waiting 队列</tspan></text>
+<path d="M 290 246 L 290 260" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 260 L 287.5 254.0 L 292.5 254.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="320" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="346" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Scheduler.schedule()</text>
+<text x="560" y="336" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">每个 iteration 调用，</tspan><tspan x="560" dy="14" fill="var(--dg-muted)" font-size="11">产出 SchedulerOutput</tspan></text>
+<path d="M 290 304 L 290 318" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 318 L 287.5 312.0 L 292.5 312.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="378" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="404" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Executor.execute_model(SchedulerOutput)</text>
+<text x="560" y="394" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">分配 KV、组批的结果</tspan></text>
+<path d="M 290 362 L 290 376" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 376 L 287.5 370.0 L 292.5 370.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="436" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="462" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">GPUWorker.execute_model()</text>
+<text x="560" y="452" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">每张 GPU 一个 Worker</tspan></text>
+<path d="M 290 420 L 290 434" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 434 L 287.5 428.0 L 292.5 428.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="494" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="520" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">GPUModelRunner.execute_model()</text>
+<text x="560" y="510" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">构造 input_ids / positions /</tspan><tspan x="560" dy="14" fill="var(--dg-muted)" font-size="11">slot_mapping / block_tables</tspan></text>
+<path d="M 290 478 L 290 492" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 492 L 287.5 486.0 L 292.5 486.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="552" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="578" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Model.forward() → AttentionBackend → Sampler</text>
+<text x="560" y="568" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">前向 → 注意力 → 采样</tspan></text>
+<path d="M 290 536 L 290 550" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 550 L 287.5 544.0 L 292.5 544.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="610" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="636" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">EngineCoreOutput  ← ZMQ</text>
+<text x="560" y="626" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">ZMQ 回传</tspan></text>
+<path d="M 290 594 L 290 608" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 608 L 287.5 602.0 L 292.5 602.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="668" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="694" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">OutputProcessor.process_outputs()</text>
+<text x="560" y="684" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">停止判断、增量 detokenize</tspan></text>
+<path d="M 290 652 L 290 666" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 666 L 287.5 660.0 L 292.5 660.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="726" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="752" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">AsyncLLM 输出队列 → SSE</text>
+<text x="560" y="742" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">SSE 流式返回</tspan></text>
+<path d="M 290 710 L 290 724" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 724 L 287.5 718.0 L 292.5 718.0 Z" fill="var(--dg-line)"/>
+</svg>
+</figure>
 
 *图 9-1　vLLM 一次请求的完整调用链*
 
@@ -348,46 +374,70 @@ python/sglang/
 
 完整调用链如图 9-2 所示：
 
-```text
-POST /v1/chat/completions
-  │
-  ▼
-srt/entrypoints/http_server.py
-  │  解析 OpenAI 请求
-  ▼
-TokenizerManager.generate_request()
-  │  tokenize、chat template、多模态预处理
-  ▼
-Scheduler（TP rank 0）
-  │  event_loop_overlap / event_loop_normal
-  ▼
-get_next_batch_to_run()
-  │  - 处理 running batch
-  │  - 对 waiting 做 match_prefix
-  │  - 按调度策略排序（默认 FCFS；可选 LPM/DFS-weight）
-  │  - PrefillAdder 组批
-  ▼
-ScheduleBatch
-  │  包含 reqs、seq_lens、KV 索引、采样参数
-  ▼
-TPWorker.forward_batch_generation()
-  │
-  ▼
-ModelRunner.forward()
-  │  构造 input_ids/positions/out_cache_loc
-  │  调用 attention backend
-  ▼
-Model.forward() → AttentionBackend → Sampler
-  │
-  ▼
-process_batch_result()
-  │  追加 token、判断停止、更新 radix cache
-  ▼
-DetokenizerManager
-  │  增量 detokenize
-  ▼
-流式返回
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 730" role="img" aria-labelledby="fig-9-2-title fig-9-2-desc">
+<title id="fig-9-2-title">SGLang 一次请求的完整调用链</title>
+<desc id="fig-9-2-desc">从 HTTP 入口、TokenizerManager、Scheduler、TPWorker，到 ModelRunner、process_batch_result 和 DetokenizerManager。</desc>
+<rect x="40" y="30" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="56" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">POST /v1/chat/completions</text>
+<text x="560" y="46" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">OpenAI 兼容入口</tspan></text>
+<rect x="40" y="88" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="114" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">srt/entrypoints/http_server.py</text>
+<text x="560" y="104" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">解析 OpenAI 请求</tspan></text>
+<path d="M 290 72 L 290 86" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 86 L 287.5 80.0 L 292.5 80.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="146" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="56" y="172" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">TokenizerManager.generate_request()</text>
+<text x="560" y="162" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">tokenize、chat template、多模态预处理</tspan></text>
+<path d="M 290 130 L 290 144" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 144 L 287.5 138.0 L 292.5 138.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="204" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="230" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Scheduler（TP rank 0）</text>
+<text x="560" y="220" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">event_loop_overlap / event_loop_normal</tspan></text>
+<path d="M 290 188 L 290 202" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 202 L 287.5 196.0 L 292.5 196.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="262" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="288" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">get_next_batch_to_run()</text>
+<text x="560" y="278" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">running 优先；waiting 做 match_prefix</tspan></text>
+<path d="M 290 246 L 290 260" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 260 L 287.5 254.0 L 292.5 254.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="320" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="56" y="346" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">ScheduleBatch</text>
+<text x="560" y="336" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">包含 reqs、seq_lens、KV 索引、采样参数</tspan></text>
+<path d="M 290 304 L 290 318" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 318 L 287.5 312.0 L 292.5 312.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="378" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="404" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">TPWorker.forward_batch_generation()</text>
+<text x="560" y="394" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">构造输入并执行</tspan></text>
+<path d="M 290 362 L 290 376" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 376 L 287.5 370.0 L 292.5 370.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="436" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="462" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">ModelRunner.forward()</text>
+<text x="560" y="452" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">构造 input_ids / positions / out_cache_loc</tspan></text>
+<path d="M 290 420 L 290 434" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 434 L 287.5 428.0 L 292.5 428.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="494" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="56" y="520" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">Model.forward() → AttentionBackend → Sampler</text>
+<text x="560" y="510" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">前向 → 注意力 → 采样</tspan></text>
+<path d="M 290 478 L 290 492" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 492 L 287.5 486.0 L 292.5 486.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="552" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="578" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">process_batch_result()</text>
+<text x="560" y="568" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">追加 token、判断停止、更新 radix cache</tspan></text>
+<path d="M 290 536 L 290 550" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 550 L 287.5 544.0 L 292.5 544.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="610" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="636" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">DetokenizerManager</text>
+<text x="560" y="626" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">增量 detokenize</tspan></text>
+<path d="M 290 594 L 290 608" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 608 L 287.5 602.0 L 292.5 602.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="668" width="500" height="42" rx="7" fill="var(--dg-box)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="56" y="694" fill="var(--dg-fg)" font-size="11.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">流式返回</text>
+<text x="560" y="684" text-anchor="start" font-size="11" fill="var(--dg-muted)"><tspan x="560" dy="0" fill="var(--dg-muted)" font-size="11">SSE 流式返回</tspan></text>
+<path d="M 290 652 L 290 666" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 290 666 L 287.5 660.0 L 292.5 660.0 Z" fill="var(--dg-line)"/>
+</svg>
+</figure>
 
 *图 9-2　SGLang 一次请求的完整调用链*
 
@@ -674,7 +724,7 @@ nsys profile -o trace python -m sglang.launch_server ...
 - 调试时先关优化、再单进程、用 request_id 追踪、配合 py-spy/nsys。
 - 测试是读源码的捷径，尤其是调度器与前缀缓存的边界测试。
 
-> **用大白话再说一遍**：读源码像追一份卷子的流转单：你不需要认识每个部门，只要拿着一个卷号（request_id），看它从“接卷”到“交卷”经过哪些环节。每到一个环节，问“谁交给我的、我交给谁、我改了什么状态”，一条调用链就清楚了。
+> **本章要点**：读源码时用 `request_id` 串起调用链：从 API 入口到 Scheduler、KV 管理、ModelRunner、输出处理，逐段确认“谁调用谁、状态如何变化、资源何时释放”。
 
 ---
 

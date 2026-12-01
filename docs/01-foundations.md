@@ -18,60 +18,95 @@
 
 从点击“发送”到屏幕上一个字一个字地蹦出回答，系统大致经历了下面五个阶段（图 1-1）：
 
-```text
-用户输入
-   │
-   ▼
-┌─────────────┐   ┌──────────────┐   ┌──────────────┐   ┌──────────────┐
-│ HTTP / API  │──▶│ Tokenizer    │──▶│ Prefill      │──▶│ Decode 循环  │
-│ 接收请求    │   │ 文本→token   │   │ 并行处理prompt│   │ 逐token生成  │
-└─────────────┘   └──────────────┘   └──────────────┘   └──────┬───────┘
-                                                                │
-                                      ┌──────────────┐          │
-                                      │ Detokenizer  │◀─────────┘
-                                      │ token→文本   │
-                                      └──────┬───────┘
-                                             ▼
-                                      流式返回给用户
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 470" role="img" aria-labelledby="fig-1-1-title fig-1-1-desc">
+<title id="fig-1-1-title">一次请求的五个阶段</title>
+<desc id="fig-1-1-desc">请求依次经过 HTTP、Tokenizer、Prefill、Decode 循环、Detokenizer，最后流式返回。</desc>
+<rect x="120" y="14" width="120" height="30" rx="15" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="180" y="34" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">用户输入</text>
+<path d="M 180 44 L 180 62" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 180 62 L 176.5 54.0 L 183.5 54.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="62" width="280" height="56" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<circle cx="64" cy="90" r="12" fill="var(--dg-blue)"/>
+<text x="64" y="94.5" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">1</text>
+<text x="198" y="96" fill="var(--dg-fg)" font-size="15" text-anchor="middle" font-weight="600">HTTP / API</text>
+<text x="350" y="96" fill="var(--dg-fg)" font-size="13.5" text-anchor="start">接收请求、鉴权、解析参数</text>
+<path d="M 180 118 L 180 134" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 180 134 L 176.5 126.0 L 183.5 126.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="134" width="280" height="56" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<circle cx="64" cy="162" r="12" fill="var(--dg-blue)"/>
+<text x="64" y="166.5" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">2</text>
+<text x="198" y="168" fill="var(--dg-fg)" font-size="15" text-anchor="middle" font-weight="600">Tokenizer</text>
+<text x="350" y="168" fill="var(--dg-fg)" font-size="13.5" text-anchor="start">套 chat template，文本 → token ID</text>
+<path d="M 180 190 L 180 206" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 180 206 L 176.5 198.0 L 183.5 198.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="206" width="280" height="56" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<circle cx="64" cy="234" r="12" fill="var(--dg-violet)"/>
+<text x="64" y="238.5" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">3</text>
+<text x="198" y="240" fill="var(--dg-fg)" font-size="15" text-anchor="middle" font-weight="600">Prefill</text>
+<text x="350" y="240" fill="var(--dg-fg)" font-size="13.5" text-anchor="start">并行处理 prompt，产出第 1 个 token</text>
+<path d="M 180 262 L 180 278" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 180 278 L 176.5 270.0 L 183.5 270.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="278" width="280" height="56" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<circle cx="64" cy="306" r="12" fill="var(--dg-violet)"/>
+<text x="64" y="310.5" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">4</text>
+<text x="198" y="312" fill="var(--dg-fg)" font-size="15" text-anchor="middle" font-weight="600">Decode 循环</text>
+<text x="350" y="312" fill="var(--dg-fg)" font-size="13.5" text-anchor="start">每步生成 1 个 token，直到 EOS 或长度上限</text>
+<path d="M 180 334 L 180 350" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 180 350 L 176.5 342.0 L 183.5 342.0 Z" fill="var(--dg-line)"/>
+<rect x="40" y="350" width="280" height="56" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.4"/>
+<circle cx="64" cy="378" r="12" fill="var(--dg-blue)"/>
+<text x="64" y="382.5" fill="var(--md-default-bg-color)" font-size="12" text-anchor="middle" font-weight="700">5</text>
+<text x="198" y="384" fill="var(--dg-fg)" font-size="15" text-anchor="middle" font-weight="600">Detokenizer</text>
+<text x="350" y="384" fill="var(--dg-fg)" font-size="13.5" text-anchor="start">token ID → 文本，增量流式返回</text>
+<path d="M 180 422 L 180 440" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 180 440 L 176.5 432.0 L 183.5 432.0 Z" fill="var(--dg-line)"/>
+<rect x="120" y="440" width="120" height="26" rx="13" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="180" y="458" fill="var(--dg-violet)" font-size="12.5" text-anchor="middle" font-weight="600">流式返回</text>
+<circle cx="352" cy="448" r="5" fill="var(--dg-blue)"/>
+<text x="364" y="452" fill="var(--dg-muted)" font-size="12" text-anchor="start">CPU / 网络</text>
+<circle cx="472" cy="448" r="5" fill="var(--dg-violet)"/>
+<text x="484" y="452" fill="var(--dg-muted)" font-size="12" text-anchor="start">GPU</text>
+</svg>
+</figure>
 
 *图 1-1　一次请求的五个阶段*
 
 可以把整个过程拆成五个阶段。
 
-### 1.1.0 先用考场流程理解
+### 1.1.0 请求处理的五个阶段
 
-一次请求要经过 HTTP 接收、tokenize、prefill、decode、detokenize 五个阶段。把它们想成一场考试：
+一次请求要经过 HTTP 接收、tokenize、prefill、decode、detokenize 五个阶段：
 
-| 推理阶段 | 考场类比 | 发生什么 |
-|---|---|---|
-| HTTP / API | 接卷窗口收下新卷子 | 收到用户请求，记录要答什么 |
-| Tokenizer | 题目录入：把文字拆成题块 | 文本切成 token ID |
-| Prefill | 通读题干并做笔记 | 并行处理整个 prompt，产出第一个字的概率 |
-| Decode | 逐字作答 | 每次生成一个 token，循环很多次 |
-| Detokenizer | 誊写员整理答案、交卷 | token ID 还原成文字，流式返回 |
+| 阶段 | 主要工作 | 发生位置 | 输出 |
+|---|---|---|---|
+| HTTP / API | 接收请求、鉴权、解析参数 | CPU | 规范化请求对象 |
+| Tokenizer | 文本 → token ID，套 chat template | CPU | token 序列 |
+| Prefill | 并行计算 prompt 的 K/V，产出首 token 的 logits | GPU | KV Cache + 首 token |
+| Decode | 每步生成一个 token，读取历史 KV | GPU | 逐 token 输出 |
+| Detokenizer | token ID → 文本，流式返回 | CPU | 文本流 |
 
-两个关键体验指标也可以这样理解：
+两个关键体验指标：
 
-- **TTFT**：从发卷到写出第一个字的时间，主要花在“通读题干并做笔记”（prefill）；
-- **TPOT**：第一个字之后，每个字之间的间隔，主要花在“逐字作答”（decode）。
+- **TTFT**：从请求到达，到第一个 token 返回的时间，主要由排队与 prefill 决定；
+- **TPOT**：第一个 token 之后，每个 token 的平均间隔，主要由 decode 决定。
 
-考场再大，也不可能让“写下一个字”和“通读整张卷子”一样快。理解这一点，就理解了为什么推理引擎要把 prefill 和 decode 区别对待。
+prefill 可以并行处理整个 prompt，decode 必须逐 token 串行推进。两者的计算形态不同，所以推理引擎要把它们区别对待。
 
-### 1.1.1 输入处理（接卷与题目录入）
+### 1.1.1 输入处理（请求接收与分词）
 
 - **Tokenization**：把文本切成 token。例如“我喜欢吃苹果”可能被切成 `["我", "喜欢", "吃", "苹果"]`，具体取决于 tokenizer。一个 token 大约对应 0.5～1 个英文单词，中文通常 1～2 个汉字一个 token。
 - **多模态预处理**（如果输入含图片/音频）：把图像切成 patch，经视觉编码器变成 embedding。
-- **模板拼接**：聊天模型需要把多轮消息套进 chat template，加上 system prompt、角色标记等。你可以把它想成“考场规定每份卷子必须套一张标准答题卡”，不同模型的标准答题卡格式不同。
-- **参数解析**：`temperature`、`top_p`、`max_tokens`、停止词、JSON Schema 等。它们决定“答案要多发散、写多长、什么时候停”。
+- **模板拼接**：聊天模型需要把多轮消息套进 chat template（含 system prompt、角色标记等），不同模型的模板格式不同。
+- **参数解析**：`temperature`、`top_p`、`max_tokens`、停止词、JSON Schema 等，控制采样的随机性、候选范围和停止条件。
 
-这些工作主要发生在 CPU（多模态编码器可能在 GPU），通常只占端到端延迟的一小部分，但在高并发下会成为不可忽视的 CPU 开销。就像考场再大，如果接卷窗口录入题目很慢，考生还是要等。
+这些工作主要发生在 CPU（多模态编码器可能在 GPU），通常只占端到端延迟的一小部分，但在高并发下会成为不可忽视的 CPU 开销。
 
-### 1.1.2 Prefill：把 prompt“读进去”（通读题干）
+### 1.1.2 Prefill：并行处理 prompt
 
 模型一次性处理整个 prompt 的所有 token，计算每一层的 Key 和 Value，并产出**第一个**输出 token 的 logits。这个阶段叫 **prefill**（预填充）。
 
-为什么能“一次性”处理？因为 prompt 的所有 token 已经知道了，注意力虽然要求每个 token 只能看前面的 token，但这并不妨碍把它们排成一个大矩阵一起算。就像通读整张卷子时，所有题目都摆在眼前，可以同时扫一遍。
+为什么能“一次性”处理？因为 prompt 的所有 token 已经知道了，注意力虽然要求每个 token 只能看前面的 token，但这并不妨碍把它们排成一个大矩阵一起算。
 
 关键特征：
 
@@ -81,11 +116,11 @@
 - 产出并保存所有 prompt token 的 KV Cache，供后续 decode 使用；
 - 用户感知到的第一个 token 延迟（TTFT）主要由这个阶段决定。
 
-### 1.1.3 Decode：一个 token 一个 token 地“写”（逐字作答）
+### 1.1.3 Decode：逐 token 串行生成
 
 从第二个 token 开始，模型每次只处理**一个新 token**，但需要读取此前所有 token 的 KV Cache 来做注意力。这个阶段叫 **decode**（解码）。
 
-为什么不能像 prefill 那样一次算很多？因为第 2 个 token 依赖第 1 个 token 的采样结果，第 3 个又依赖第 2 个……生成是串行的。你可以提前通读整张卷子，但不能在还没写出前一个字时就把下一个字定了。
+为什么不能像 prefill 那样一次算很多？因为第 2 个 token 依赖第 1 个 token 的采样结果，第 3 个又依赖第 2 个，因此生成必须串行推进。
 
 关键特征：
 
@@ -95,7 +130,7 @@
 - 必须循环 `输出长度` 次，且输出长度事先未知；
 - 用户感知到的“字与字之间的间隔”就是 decode 的每 token 延迟（TPOT/ITL）。
 
-### 1.1.4 输出处理（誊写与交卷）
+### 1.1.4 输出处理（detokenize 与流式返回）
 
 采样得到 token ID 后，需要：
 
@@ -112,26 +147,19 @@
 
 理解 prefill 与 decode 的差异，是理解所有推理优化（以及 vLLM/SGLang 设计差异）的起点。
 
-### 1.2.0 先不用公式：GPU 的两个“瓶颈”
+### 1.2.0 先不用公式：算力与显存带宽
 
-把 GPU 想成一个工厂：
+GPU 有两个关键上限：**算力（FLOPS）** 决定每秒能做多少计算，**显存带宽（GB/s）** 决定每秒能读多少数据。可以粗略地把它想成一个工厂：算力是工人数量，带宽是仓库门宽度。prefill 一次处理很多 token，通常受算力限制；decode 每步只处理 1 个 token，却要读一遍权重和 KV，通常受显存带宽限制。
 
-- **算力（FLOPS）**：工厂里有多少工人、每秒能做多少次计算；
-- **显存带宽（GB/s）**：仓库门有多宽、每秒能搬多少原料进来。
-
-prefill 和 decode 的区别，就是“原料够不够工人吃”：
-
-| 阶段 | 一次处理多少 token | 读一次权重能服务多少 token | 更像哪个瓶颈 |
+| 阶段 | 一次处理多少 token | 读一次权重能服务多少 token | 主要瓶颈 |
 |---|---|---|---|
-| Prefill | 整个 prompt（可能几千个） | 很多个 | 工人忙不过来（算力瓶颈） |
-| Decode | 1 个（每条序列） | 1 个 | 仓库门太窄（带宽瓶颈） |
-
-换成考场说法：prefill 是“脑子算不过来”，decode 是“翻草稿纸翻不过来”。但真要算 GPU 的账，工厂模型更准——考场类比只负责直觉。
+| Prefill | 整个 prompt（可能几千个） | 很多个 | 算力 |
+| Decode | 1 个（每条序列） | 1 个 | 显存带宽 |
 
 举个具体例子：一个 7B 模型有约 14 GB 的 FP16 权重。
 
-- **Prefill 1000 个 token**：这 14 GB 权重读一次，可以参与 1000 个 token 的计算，平均“每读 1 字节做了很多活”，所以工人（算力）是瓶颈；
-- **Decode 1 个 token**：这 14 GB 权重还是要读一遍，但只服务 1 个 token，平均“每读 1 字节只做了一点点活”，所以仓库门（带宽）是瓶颈。
+- **Prefill 1000 个 token**：这 14 GB 权重读一次，可以参与 1000 个 token 的计算，平均“每读 1 字节做了很多活”，所以算力是瓶颈；
+- **Decode 1 个 token**：这 14 GB 权重还是要读一遍，但只服务 1 个 token，平均“每读 1 字节只做了一点点活”，所以显存带宽是瓶颈。
 
 这就是“算术强度”的直观含义：**每从显存读 1 字节，能做多少次浮点运算**。下面再把它写成公式。
 
@@ -361,7 +389,7 @@ $$
 
 > **严格说**：这里降的是“K/V 投影”的计算量。注意力本身仍要每步对历史 KV 做加权，总注意力计算仍然与 $T^2$ 相关；但 decode 的瓶颈通常是读取 KV 的带宽，而不是这部分计算。很多资料把“K/V 不用重算”简写成“复杂度从 $O(T^2)$ 降到 $O(T)$”，你要知道它指的是哪一部分。
 
-> 类比：做一份很长的卷子时，你不需要每写一题就从头重读题干；KV Cache 就是草稿纸上的“逐字笔记”，每个 token 的 K/V 原样保存。但草稿纸要占桌面，卷子越长，占得越多。
+> **直观理解**：如果不缓存，每生成一个 token 都要重算历史 K/V；缓存后，历史 K/V 只读不算。代价是显存占用随上下文长度增长。
 
 ### 1.3.2 单 token KV Cache 有多大
 
@@ -424,7 +452,7 @@ $$
 - **MHA（多头注意力）**：每个 Query 头都有自己独立的 K/V，KV 头数 = Query 头数；
 - **GQA（分组查询注意力）**：把 Query 头分组，每组共享一套 K/V，KV 头数更少。
 
-类比：32 个学生写报告，MHA 是每人买一套参考书（32 套），GQA 是每 4 人共用一套（8 套）。查询（写报告）还是 32 个人，但参考书（KV）只需要 8 套，KV Cache 直接省了 4 倍。Llama-3-8B 让多个 Query 头共享一组 KV 头，把 KV 头数从 32 降到 8。
+GQA 把 Query 头分组，每组共享一套 K/V。Llama-3-8B 有 32 个 Query 头和 8 个 KV 头，相当于每 4 个 Query 头共享一组 K/V，因此 KV Cache 降为 MHA 的 1/4。
 
 **例 3：DeepSeek-V3 的 MLA**（61 层，KV 压缩维度 512 + RoPE 维度 64，BF16）
 
@@ -464,15 +492,43 @@ TTFT 决定用户“等待回答开始”的体感。对话场景通常要求 P5
 
 把一次输出 5 个 token 的请求画在时间轴上，如图 1-2 所示：
 
-```text
-t0                 t1        t2        t3        t4        t5
-│                   │         │         │         │         │
-请求到达 ──排队+prefill──▶ 第1个token 第2个     第3个     第4个     第5个
-│                   │         │         │         │         │
-└──── TTFT ────────┘         └── ITL ──┘
-                            └────────── TPOT ──────────────┘
-└──────────────────────── E2E ────────────────────────────────────────┘
-```
+<figure class="timeline-figure">
+<svg viewBox="0 0 820 260" role="img" aria-labelledby="fig-timeline-title fig-timeline-desc">
+<title id="fig-timeline-title">TTFT、ITL、TPOT 与 E2E 的时间轴</title>
+<desc id="fig-timeline-desc">t0 为请求到达；t1 至 t5 依次为第 1 至第 5 个 token 到达客户端的时刻。TTFT 是 t0 到 t1 的时间；ITL 是相邻 token 的间隔；TPOT 是 t1 到 t5 的平均每 token 时间；E2E 是 t0 到 t5 的时间。</desc>
+<line x1="40" y1="50" x2="750" y2="50" stroke="var(--tl-line)" stroke-width="1.5"/>
+<circle cx="60" cy="50" r="6" fill="var(--md-default-bg-color)" stroke="var(--tl-fg)" stroke-width="2"/>
+<circle cx="290" cy="50" r="5" fill="var(--tl-fg)"/>
+<circle cx="400" cy="50" r="5" fill="var(--tl-fg)"/>
+<circle cx="510" cy="50" r="5" fill="var(--tl-fg)"/>
+<circle cx="620" cy="50" r="5" fill="var(--tl-fg)"/>
+<circle cx="730" cy="50" r="5" fill="var(--tl-fg)"/>
+<g fill="var(--tl-muted)" font-size="13" text-anchor="middle">
+<text x="60" y="30">t0</text>
+<text x="290" y="30">t1</text>
+<text x="400" y="30">t2</text>
+<text x="510" y="30">t3</text>
+<text x="620" y="30">t4</text>
+<text x="730" y="30">t5</text>
+</g>
+<g fill="var(--tl-fg)" font-size="12.5" text-anchor="middle">
+<text x="60" y="77">请求到达</text>
+<text x="290" y="77">第 1 个 token</text>
+<text x="400" y="77">第 2 个 token</text>
+<text x="510" y="77">第 3 个 token</text>
+<text x="620" y="77">第 4 个 token</text>
+<text x="730" y="77">第 5 个 token</text>
+</g>
+<rect x="60" y="116" width="230" height="9" rx="4.5" fill="var(--tl-ttft)"/>
+<text x="175" y="108" fill="var(--tl-ttft)" font-size="13" font-weight="600" text-anchor="middle">TTFT = t1 − t0</text>
+<rect x="290" y="152" width="110" height="9" rx="4.5" fill="var(--tl-itl)"/>
+<text x="345" y="144" fill="var(--tl-itl)" font-size="12.5" font-weight="600" text-anchor="middle">ITL = t2 − t1</text>
+<rect x="290" y="188" width="440" height="9" rx="4.5" fill="var(--tl-tpot)"/>
+<text x="510" y="180" fill="var(--tl-tpot)" font-size="13" font-weight="600" text-anchor="middle">TPOT = (t5 − t1) / (5 − 1)</text>
+<rect x="60" y="224" width="670" height="9" rx="4.5" fill="var(--tl-e2e)"/>
+<text x="395" y="216" fill="var(--tl-e2e)" font-size="13" font-weight="600" text-anchor="middle">E2E = t5 − t0</text>
+</svg>
+</figure>
 
 *图 1-2　TTFT、ITL、TPOT 与 E2E 的时间轴*
 
@@ -481,7 +537,7 @@ t0                 t1        t2        t3        t4        t5
 - **TPOT** = (t5 - t1) / (5 - 1)：平均每个输出 token 的时间；
 - **E2E** = t5 - t0：从请求到最后一个 token。
 
-第一个字等得久（TTFT），后面越写越快（TPOT/ITL）——这正是考场类比里的体验。
+TTFT 主要反映排队与 prefill 的开销，TPOT/ITL 主要反映 decode 每步的速度。
 
 ### 1.4.2 TPOT / ITL（每输出 token 时间）
 
@@ -537,29 +593,73 @@ $$
 
 ## 1.5 批处理：从静态到连续
 
-### 1.5.0 先用考场类比理解批处理
+### 1.5.0 批处理的基本形态
 
-批处理是把多个请求放进同一轮计算；静态批处理等一批凑齐再一起跑，连续批处理则谁先结束谁先走。换成考场：
+静态批处理：凑齐一批请求后一起执行，整批必须等最长的序列结束才能释放。
 
-假设考场只有一张大桌面：
-
-- **静态批处理**：凑齐 8 份卷子才一起开考，所有卷子必须等最慢的一份答完才能一起交卷；新卷子只能在门口等下一批。
-- **连续批处理**：哪份答完哪份交卷，桌面空出的位置立刻让下一份卷子开始；监考每一轮都按“当前还在答的卷子”重新安排。
-
-显然，连续批处理的桌面利用率更高，新卷子也不用等一整批答完。但考场要额外管理“每份答到哪了、草稿纸还没收、桌面位置怎么回收”——这就是推理引擎的调度与 KV 管理。
+连续批处理：每个 decode step 重新组批，完成的请求立即退出，新请求可以补入。
 
 ### 1.5.1 静态批处理的问题
 
 最朴素的做法是攒一批请求，一起送进 GPU，等整批结束后再送下一批（图 1-3）：
 
-```text
-时间 →
-请求 A: [Prefill][D][D][D][D][D][D][D]        ← 输出 8 个 token
-请求 B: [Prefill][D][D][done]                  ← 输出 3 个 token，之后槽位空闲
-请求 C: [Prefill][D][D][D][D][D][done]         ← 输出 6 个 token
-         └──────────── 整批必须等最长的 A ────────────┘
-下一批: 等待 A 结束后才能开始
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 320" role="img" aria-labelledby="fig-1-3-title fig-1-3-desc">
+<title id="fig-1-3-title">静态批处理的时间线</title>
+<desc id="fig-1-3-desc">静态批处理必须等最长的请求结束，短请求提前完成后槽位只能空转。</desc>
+<path d="M 130 34 L 792 34" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 792 34 L 785.0 37.0 L 785.0 31.0 Z" fill="var(--dg-line)"/>
+<text x="40" y="39" fill="var(--dg-muted)" font-size="12.5" text-anchor="start">时间 →</text>
+<text x="120" y="90" fill="var(--dg-fg)" font-size="13.5" text-anchor="end" font-weight="600">请求 A（输出 8）</text>
+<rect x="130" y="70" width="70" height="30" rx="6" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.1"/>
+<text x="165.0" y="89.5" fill="var(--dg-amber)" font-size="12" text-anchor="middle" font-weight="600">P</text>
+<rect x="204" y="70" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="226.0" y="89.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="252" y="70" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="274.0" y="89.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="300" y="70" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="322.0" y="89.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="348" y="70" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="370.0" y="89.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="396" y="70" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="418.0" y="89.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="444" y="70" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="466.0" y="89.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="492" y="70" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="514.0" y="89.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<text x="120" y="150" fill="var(--dg-fg)" font-size="13.5" text-anchor="end" font-weight="600">请求 B（输出 3）</text>
+<rect x="130" y="130" width="70" height="30" rx="6" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.1"/>
+<text x="165.0" y="149.5" fill="var(--dg-amber)" font-size="12" text-anchor="middle" font-weight="600">P</text>
+<rect x="204" y="130" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="226.0" y="149.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="252" y="130" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="274.0" y="149.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<text x="304" y="150" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">done</text>
+<text x="120" y="210" fill="var(--dg-fg)" font-size="13.5" text-anchor="end" font-weight="600">请求 C（输出 6）</text>
+<rect x="130" y="190" width="70" height="30" rx="6" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.1"/>
+<text x="165.0" y="209.5" fill="var(--dg-amber)" font-size="12" text-anchor="middle" font-weight="600">P</text>
+<rect x="204" y="190" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="226.0" y="209.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="252" y="190" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="274.0" y="209.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="300" y="190" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="322.0" y="209.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="348" y="190" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="370.0" y="209.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="396" y="190" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="418.0" y="209.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<text x="448" y="210" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">done</text>
+<rect x="342" y="130" width="194" height="30" rx="6" fill="none" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="4 3"/>
+<text x="439.0" y="149.5" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">槽位空闲</text>
+<rect x="486" y="190" width="50" height="30" rx="6" fill="none" stroke="var(--dg-line)" stroke-width="1.25" stroke-dasharray="4 3"/>
+<text x="511.0" y="209.5" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">空闲</text>
+<line x1="536" y1="56" x2="536" y2="262" stroke="var(--dg-line)" stroke-width="1.5" stroke-dasharray="4 4"/>
+<path d="M 130 250 V 262 H 536 V 250" fill="none" stroke="var(--dg-amber)" stroke-width="1.4"/>
+<text x="333.0" y="246" fill="var(--dg-amber)" font-size="12.5" text-anchor="middle" font-weight="600">整批必须等最长的 A 结束</text>
+<text x="546" y="285" fill="var(--dg-muted)" font-size="12" text-anchor="start">下一批从这里开始</text>
+<text x="40" y="312" fill="var(--dg-muted)" font-size="12" text-anchor="start">P 产出第 1 个 token；A 的 8 个输出 = 1 个 P + 7 个 D。B、C 提前完成后只能空等。</text>
+</svg>
+</figure>
 
 *图 1-3　静态批处理的时间线*
 
@@ -579,13 +679,64 @@ $$
 
 这就是 2022 年 Orca 系统提出的 **iteration-level scheduling**，也是今天所有主流引擎的基石（图 1-4）。
 
-```text
-时间 →
-请求 A: [P][D][D][D][D][D][D][D]
-请求 B:    [P][D][D][done]
-请求 C:       [P][D][D][D][D][D][done]
-请求 D:          [P][D][D][D][D]...
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 300" role="img" aria-labelledby="fig-1-4-title fig-1-4-desc">
+<title id="fig-1-4-title">连续批处理的时间线</title>
+<desc id="fig-1-4-desc">每个 iteration 重新组批：完成的请求立即退出，新请求补入空出的槽位。</desc>
+<path d="M 130 34 L 792 34" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 792 34 L 785.0 37.0 L 785.0 31.0 Z" fill="var(--dg-line)"/>
+<text x="40" y="39" fill="var(--dg-muted)" font-size="12.5" text-anchor="start">时间 →</text>
+<text x="118" y="84" fill="var(--dg-fg)" font-size="13.5" text-anchor="end" font-weight="600">请求 A</text>
+<rect x="130" y="64" width="70" height="30" rx="6" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.1"/>
+<text x="165.0" y="83.5" fill="var(--dg-amber)" font-size="12" text-anchor="middle" font-weight="600">P</text>
+<rect x="204" y="64" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="226.0" y="83.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="252" y="64" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="274.0" y="83.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="300" y="64" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="322.0" y="83.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="348" y="64" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="370.0" y="83.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="396" y="64" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="418.0" y="83.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="444" y="64" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="466.0" y="83.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="492" y="64" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="514.0" y="83.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<text x="542" y="84" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">done</text>
+<text x="118" y="132" fill="var(--dg-fg)" font-size="13.5" text-anchor="end" font-weight="600">请求 B</text>
+<rect x="196" y="112" width="70" height="30" rx="6" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.1"/>
+<text x="231.0" y="131.5" fill="var(--dg-amber)" font-size="12" text-anchor="middle" font-weight="600">P</text>
+<rect x="270" y="112" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="292.0" y="131.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="318" y="112" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="340.0" y="131.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<text x="368" y="132" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">done</text>
+<text x="118" y="180" fill="var(--dg-fg)" font-size="13.5" text-anchor="end" font-weight="600">请求 C</text>
+<rect x="256" y="160" width="70" height="30" rx="6" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.1"/>
+<text x="291.0" y="179.5" fill="var(--dg-amber)" font-size="12" text-anchor="middle" font-weight="600">P</text>
+<rect x="330" y="160" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="352.0" y="179.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="378" y="160" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="400.0" y="179.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="426" y="160" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="448.0" y="179.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="474" y="160" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="496.0" y="179.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="522" y="160" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="544.0" y="179.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<text x="572" y="180" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">done</text>
+<text x="118" y="228" fill="var(--dg-fg)" font-size="13.5" text-anchor="end" font-weight="600">请求 D</text>
+<rect x="326" y="208" width="70" height="30" rx="6" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.1"/>
+<text x="361.0" y="227.5" fill="var(--dg-amber)" font-size="12" text-anchor="middle" font-weight="600">P</text>
+<rect x="400" y="208" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="422.0" y="227.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<rect x="448" y="208" width="44" height="30" rx="6" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.1"/>
+<text x="470.0" y="227.5" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<text x="496" y="228" fill="var(--dg-muted)" font-size="15" text-anchor="start">…</text>
+<text x="40" y="285" fill="var(--dg-muted)" font-size="12" text-anchor="start">请求不必等整批结束：B、C、D 在不同 iteration 到达后立即补入空出的槽位。</text>
+</svg>
+</figure>
 
 *图 1-4　连续批处理的时间线*
 
@@ -604,25 +755,40 @@ $$
 
 ## 1.6 显存账本：一张 GPU 能塞下什么
 
-部署时最常见的错误是“模型权重能放下就能跑”。实际上显存被至少五部分瓜分。你可以把它想成**考场桌面预算**（图 1-5）：
+部署时最常见的错误是“模型权重能放下就能跑”。实际上显存至少被五部分占用（图 1-5）：模型权重、KV Cache、激活/workspace、CUDA Graph/通信缓冲区、碎片。其中权重是固定开销，KV Cache 和激活随负载变化，碎片是分配器留下的不可用空间。
 
-- 模型权重 = 教材，必须先放；
-- 激活/workspace = 草稿纸和文具，平时不多，做题（prefill）时峰值很高；
-- CUDA Graph/通信缓冲区 = 固定摆好的答题卡和文具盒，占一块固定空间；
-- KV Cache = 草稿纸上的笔记，卷子越多、上下文越长，占得越大；
-- 碎片 = 桌角的边角料，看着没用到，实际上收不回来。
-
-“权重放得下”只说明教材放得下，不代表所有卷子都摊得开。
-
-```text
-┌──────────────────────────────────────────────┐
-│ 1. 模型权重（Weights）                        │
-│ 2. KV Cache（动态增长，推理引擎的核心资源）    │
-│ 3. 激活值 / 临时 workspace（prefill 峰值）     │
-│ 4. CUDA Graph、通信缓冲区、cuBLAS workspace    │
-│ 5. 碎片与保留（allocator reserved but unused） │
-└──────────────────────────────────────────────┘
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 280" role="img" aria-labelledby="fig-1-5-title fig-1-5-desc">
+<title id="fig-1-5-title">显存账本的五个部分</title>
+<desc id="fig-1-5-desc">显存由模型权重、KV Cache、激活与 workspace、CUDA Graph 与通信缓冲、碎片五部分组成。</desc>
+<rect x="42" y="54" width="292.0" height="54" rx="9" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="188.0" y="87" fill="var(--dg-blue)" font-size="13.5" text-anchor="middle" font-weight="600">模型权重</text>
+<rect x="338.0" y="54" width="240.20000000000002" height="54" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="458.1" y="87" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">KV Cache</text>
+<rect x="582.2" y="54" width="70.0" height="54" rx="9" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="617.2" y="87" fill="var(--dg-amber)" font-size="13.5" text-anchor="middle" font-weight="600">激活</text>
+<rect x="656.2" y="54" width="70.0" height="54" rx="9" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="691.2" y="87" fill="var(--dg-violet)" font-size="13.5" text-anchor="middle" font-weight="600">CUDA</text>
+<rect x="730.2" y="54" width="47.800000000000004" height="54" rx="9" fill="var(--dg-red-soft)" stroke="var(--dg-red)" stroke-width="1.25"/>
+<text x="754.1" y="87" fill="var(--dg-red)" font-size="13.5" text-anchor="middle" font-weight="600">碎片</text>
+<circle cx="46" cy="138" r="5" fill="var(--dg-blue)"/>
+<text x="60" y="142" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">模型权重</text>
+<text x="60" y="158" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">固定开销：参数量 × 每参数字节数</text>
+<circle cx="418" cy="138" r="5" fill="var(--dg-green)"/>
+<text x="432" y="142" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">KV Cache</text>
+<text x="432" y="158" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">随并发序列数与上下文长度增长</text>
+<circle cx="46" cy="174" r="5" fill="var(--dg-amber)"/>
+<text x="60" y="178" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">激活 / workspace</text>
+<text x="60" y="194" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">prefill 峰值；chunked prefill 可压低</text>
+<circle cx="418" cy="174" r="5" fill="var(--dg-violet)"/>
+<text x="432" y="178" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">CUDA Graph / 通信缓冲</text>
+<text x="432" y="194" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">常驻的运行时开销</text>
+<circle cx="46" cy="210" r="5" fill="var(--dg-red)"/>
+<text x="60" y="214" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">碎片与保留</text>
+<text x="60" y="230" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">已分配但未使用，分配器造成的浪费</text>
+<text x="410" y="268" fill="var(--dg-muted)" font-size="12" text-anchor="middle">示意比例：实际占用随模型大小、上下文长度和负载变化。</text>
+</svg>
+</figure>
 
 *图 1-5　显存账本的五个部分*
 
@@ -759,7 +925,7 @@ Prefill 吃算力，适合大矩阵、chunked prefill、并行；decode 吃带�
 - 显存账本 = 权重 + KV + 激活 + 运行时开销 + 碎片；KV 池大小决定了最大并发。
 - 推理引擎的五大问题：KV 管理、调度、执行、分布式、可编程性——这就是后续章节的路线图。
 
-> **用大白话再说一遍**：模型先通读题干（prefill），像读整张卷子，费脑力；然后逐字作答（decode），像一边写一边翻草稿纸，费翻找速度。KV Cache 是草稿纸上的逐字笔记，batch 是同时摊开多份卷子。推理引擎就是那个既要让考生不闲着、又要让每份卷子别等太久的监考/教务系统。
+> **本章要点**：prefill 并行处理整个 prompt，通常受算力限制；decode 逐 token 生成，通常受显存带宽限制。KV Cache 用显存换计算；continuous batching 通过动态组批提高吞吐；显存账本 = 权重 + KV Cache + 激活 + 运行时开销 + 碎片。
 
 ---
 

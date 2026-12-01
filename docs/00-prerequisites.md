@@ -73,7 +73,7 @@
 
 如果更喜欢工程味的说法，可以把训练想成**灌制唱片母带**（反复录音、混音、剪辑，一旦定版就很难再改），把推理想成**批量压盘播放**（母带固定，播放千万次也不会改变母带本身）——它对“参数固定、反复复用”的刻画非常准，只是不如学生备考直观。
 
-这个类比还能一路延用到后面的章节：continuous batching 像同一考生同时摊开多份卷子，每轮各写一个字，哪份先答完哪份先交卷、空出的桌面立刻补下一份；KV Cache 像考生把读过的前文记在草稿纸上，不必每答一步都从头再读；RadixAttention 则像多份卷子共用开头相同的笔记，只整理一次。读到第 1、3、4 章时可以回头对照。
+这个类比只用于建立训练与推理的直觉。从第 1 章起，我们会直接用 token、KV Cache、prefill/decode、调度等技术术语展开，不再沿用考场设定。
 
 ### 0.1.3 为什么“一次只生成一个 token”会慢
 
@@ -259,14 +259,39 @@ token4  ✓ ✓ ✓ ✓
 
 GPU 的显存（HBM）主要放四类东西（图 0-1）：
 
-```text
-┌─────────────────────────────────────┐
-│ 1. 模型权重（固定，几 GB～几百 GB）   │
-│ 2. KV Cache（动态，随上下文增长）     │
-│ 3. 激活值/临时草稿纸（前向时产生）     │
-│ 4. CUDA 上下文、通信缓冲区、碎片       │
-└─────────────────────────────────────┘
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 300" role="img" aria-labelledby="fig-0-1-title fig-0-1-desc">
+<title id="fig-0-1-title">GPU 显存的四类占用</title>
+<desc id="fig-0-1-desc">GPU 显存由模型权重、KV Cache、激活值与 workspace、CUDA 上下文和碎片四类占用共享。</desc>
+<rect x="40" y="30" width="740" height="235" rx="14" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.5"/>
+<text x="42" y="22" fill="var(--dg-muted)" font-size="12.5" text-anchor="start" font-weight="600">GPU HBM（显存）</text>
+<rect x="58" y="58" width="704" height="42" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<circle cx="84" cy="79" r="11" fill="var(--dg-blue)"/>
+<text x="84" y="83.5" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">1</text>
+<text x="104" y="84" fill="var(--dg-fg)" font-size="15" text-anchor="start" font-weight="600">模型权重（Weights）</text>
+<text x="360" y="83.5" fill="var(--dg-muted)" font-size="13" text-anchor="start">固定开销，几 GB 到几百 GB</text>
+<text x="748" y="83.5" fill="var(--dg-blue)" font-size="13" text-anchor="end" font-weight="600">固定</text>
+<rect x="58" y="108" width="704" height="42" rx="8" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<circle cx="84" cy="129" r="11" fill="var(--dg-green)"/>
+<text x="84" y="133.5" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">2</text>
+<text x="104" y="134" fill="var(--dg-fg)" font-size="15" text-anchor="start" font-weight="600">KV Cache</text>
+<text x="360" y="133.5" fill="var(--dg-muted)" font-size="13" text-anchor="start">随上下文增长，推理引擎的核心资源</text>
+<text x="748" y="133.5" fill="var(--dg-green)" font-size="13" text-anchor="end" font-weight="600">动态</text>
+<rect x="58" y="158" width="704" height="42" rx="8" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<circle cx="84" cy="179" r="11" fill="var(--dg-amber)"/>
+<text x="84" y="183.5" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">3</text>
+<text x="104" y="184" fill="var(--dg-fg)" font-size="15" text-anchor="start" font-weight="600">激活值 / workspace</text>
+<text x="360" y="183.5" fill="var(--dg-muted)" font-size="13" text-anchor="start">前向计算时临时产生</text>
+<text x="748" y="183.5" fill="var(--dg-amber)" font-size="13" text-anchor="end" font-weight="600">临时</text>
+<rect x="58" y="208" width="704" height="42" rx="8" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<circle cx="84" cy="229" r="11" fill="var(--dg-violet)"/>
+<text x="84" y="233.5" fill="var(--md-default-bg-color)" font-size="11.5" text-anchor="middle" font-weight="700">4</text>
+<text x="104" y="234" fill="var(--dg-fg)" font-size="15" text-anchor="start" font-weight="600">CUDA 上下文、通信缓冲、碎片</text>
+<text x="360" y="233.5" fill="var(--dg-muted)" font-size="13" text-anchor="start">容易被忽略的常驻开销</text>
+<text x="748" y="233.5" fill="var(--dg-violet)" font-size="13" text-anchor="end" font-weight="600">常驻</text>
+<text x="410" y="290" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">示意：四类占用共享同一块显存；实际比例随模型、上下文和负载变化。</text>
+</svg>
+</figure>
 
 *图 0-1　GPU 显存的四类占用*
 
@@ -377,13 +402,50 @@ TPOT P99 < 100 毫秒
 
 一次请求从进入到流式返回的完整链路如图 0-2 所示。
 
-```text
-用户输入
-   │
-   ▼
-HTTP 请求 ──▶ Tokenizer ──▶ Prefill ──▶ Decode 循环 ──▶ Detokenizer ──▶ 流式返回
-   (CPU)        (CPU)        (GPU)        (GPU, 多步)       (CPU)          (网络)
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 230" role="img" aria-labelledby="fig-0-2-title fig-0-2-desc">
+<title id="fig-0-2-title">一次请求的端到端旅程</title>
+<desc id="fig-0-2-desc">请求依次经过 HTTP、Tokenizer、Prefill、Decode 循环、Detokenizer，最后流式返回。</desc>
+<rect x="30" y="20" width="108" height="32" rx="16" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="84" y="41" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">用户输入</text>
+<path d="M 84 52 L 84 88" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 84 88 L 80.5 80.0 L 87.5 80.0 Z" fill="var(--dg-line)"/>
+<rect x="24" y="88" width="120" height="70" rx="9" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.4"/>
+<text x="84.0" y="114" fill="var(--dg-fg)" font-size="14" text-anchor="middle" font-weight="600">HTTP / API</text>
+<text x="84.0" y="134" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">接收请求</text>
+<text x="84.0" y="181" fill="var(--dg-blue)" font-size="13" text-anchor="middle" font-weight="600">CPU</text>
+<rect x="155" y="88" width="120" height="70" rx="9" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.4"/>
+<text x="215.0" y="114" fill="var(--dg-fg)" font-size="14" text-anchor="middle" font-weight="600">Tokenizer</text>
+<text x="215.0" y="134" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">文本 → token</text>
+<text x="215.0" y="181" fill="var(--dg-blue)" font-size="13" text-anchor="middle" font-weight="600">CPU</text>
+<path d="M 145 123 L 153 123" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 153 123 L 146.0 126.0 L 146.0 120.0 Z" fill="var(--dg-line)"/>
+<rect x="286" y="88" width="120" height="70" rx="9" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.4"/>
+<text x="346.0" y="114" fill="var(--dg-fg)" font-size="14" text-anchor="middle" font-weight="600">Prefill</text>
+<text x="346.0" y="134" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">并行处理 prompt</text>
+<text x="346.0" y="181" fill="var(--dg-green)" font-size="13" text-anchor="middle" font-weight="600">GPU</text>
+<path d="M 276 123 L 284 123" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 284 123 L 277.0 126.0 L 277.0 120.0 Z" fill="var(--dg-line)"/>
+<rect x="417" y="88" width="120" height="70" rx="9" fill="var(--dg-box)" stroke="var(--dg-green)" stroke-width="1.4"/>
+<text x="477.0" y="114" fill="var(--dg-fg)" font-size="14" text-anchor="middle" font-weight="600">Decode 循环</text>
+<text x="477.0" y="134" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">逐 token 生成</text>
+<text x="477.0" y="181" fill="var(--dg-green)" font-size="13" text-anchor="middle" font-weight="600">GPU（多步）</text>
+<path d="M 407 123 L 415 123" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 415 123 L 408.0 126.0 L 408.0 120.0 Z" fill="var(--dg-line)"/>
+<rect x="548" y="88" width="120" height="70" rx="9" fill="var(--dg-box)" stroke="var(--dg-blue)" stroke-width="1.4"/>
+<text x="608.0" y="114" fill="var(--dg-fg)" font-size="14" text-anchor="middle" font-weight="600">Detokenizer</text>
+<text x="608.0" y="134" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">token → 文本</text>
+<text x="608.0" y="181" fill="var(--dg-blue)" font-size="13" text-anchor="middle" font-weight="600">CPU</text>
+<path d="M 538 123 L 546 123" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 546 123 L 539.0 126.0 L 539.0 120.0 Z" fill="var(--dg-line)"/>
+<rect x="679" y="88" width="120" height="70" rx="9" fill="var(--dg-box)" stroke="var(--dg-amber)" stroke-width="1.4"/>
+<text x="739.0" y="114" fill="var(--dg-fg)" font-size="14" text-anchor="middle" font-weight="600">流式返回</text>
+<text x="739.0" y="134" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">SSE 流</text>
+<text x="739.0" y="181" fill="var(--dg-amber)" font-size="13" text-anchor="middle" font-weight="600">网络</text>
+<path d="M 669 123 L 677 123" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 677 123 L 670.0 126.0 L 670.0 120.0 Z" fill="var(--dg-line)"/>
+</svg>
+</figure>
 
 *图 0-2　一次请求的端到端旅程*
 
@@ -404,25 +466,56 @@ HTTP 请求 ──▶ Tokenizer ──▶ Prefill ──▶ Decode 循环 ──
 
 全书的结构如图 0-3 所示。
 
-```text
-第 0 章  预备知识（本章）
-   │
-第 1 章  推理的第一性原理：prefill/decode、KV Cache、指标、batching
-   │
-第 2 章  推理引擎的通用架构：调度器、KV 管理器、执行器、并行
-   │
-第 3 章  vLLM：PagedAttention、块级前缀缓存、V1 引擎
-第 4 章  SGLang：RadixAttention、缓存感知调度、结构化输出
-   │
-第 5 章  正面对比：数据结构、调度、差异何时重要
-   │
-第 6 章  功能与生态：模型、量化、多模态、PD 分离
-第 7 章  性能评测：指标、workload、公平比较
-第 8 章  动手实践：启动、调用、压测、调参
-   │
-第 9 章  源码地图：一次请求的调用链
-第 10 章 选型、演进与前沿
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 300" role="img" aria-labelledby="fig-0-3-title fig-0-3-desc">
+<title id="fig-0-3-title">本讲义的结构地图</title>
+<desc id="fig-0-3-desc">全书分为开始之前、基础、两个引擎、对比与实践、深入与选型五个部分。</desc>
+<rect x="25" y="26" width="130" height="38" rx="9" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="90.0" y="50" fill="var(--dg-violet)" font-size="13" text-anchor="middle" font-weight="600">开始之前</text>
+<rect x="25" y="80" width="130" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="90.0" y="97" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 0 章</text>
+<text x="90.0" y="113" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">预备知识</text>
+<rect x="173" y="26" width="130" height="38" rx="9" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="238.0" y="50" fill="var(--dg-blue)" font-size="13" text-anchor="middle" font-weight="600">第一部分 · 基础</text>
+<rect x="173" y="80" width="130" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="238.0" y="97" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 1 章</text>
+<text x="238.0" y="113" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">第一性原理</text>
+<rect x="173" y="128" width="130" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="238.0" y="145" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 2 章</text>
+<text x="238.0" y="161" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">通用架构</text>
+<rect x="321" y="26" width="130" height="38" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="386.0" y="50" fill="var(--dg-green)" font-size="13" text-anchor="middle" font-weight="600">第二部分 · 两个引擎</text>
+<rect x="321" y="80" width="130" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="386.0" y="97" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 3 章</text>
+<text x="386.0" y="113" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">vLLM</text>
+<rect x="321" y="128" width="130" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="386.0" y="145" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 4 章</text>
+<text x="386.0" y="161" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">SGLang</text>
+<rect x="469" y="26" width="150" height="38" rx="9" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="544.0" y="50" fill="var(--dg-amber)" font-size="13" text-anchor="middle" font-weight="600">第三部分 · 对比与实践</text>
+<rect x="469" y="80" width="150" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="544.0" y="97" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 5 章</text>
+<text x="544.0" y="113" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">正面对比</text>
+<rect x="469" y="128" width="150" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="544.0" y="145" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 6 章</text>
+<text x="544.0" y="161" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">功能与生态</text>
+<rect x="469" y="176" width="150" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="544.0" y="193" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 7 章</text>
+<text x="544.0" y="209" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">性能评测</text>
+<rect x="469" y="224" width="150" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="544.0" y="241" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 8 章</text>
+<text x="544.0" y="257" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">动手实践</text>
+<rect x="637" y="26" width="160" height="38" rx="9" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="717.0" y="50" fill="var(--dg-violet)" font-size="13" text-anchor="middle" font-weight="600">第四部分 · 深入与选型</text>
+<rect x="637" y="80" width="160" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="717.0" y="97" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 9 章</text>
+<text x="717.0" y="113" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">源码地图</text>
+<rect x="637" y="128" width="160" height="40" rx="8" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="717.0" y="145" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">第 10 章</text>
+<text x="717.0" y="161" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">选型与前沿</text>
+<text x="410" y="288" fill="var(--dg-muted)" font-size="12.5" text-anchor="middle">从左到右依次阅读；第 3、4 章是两条主线，第 5 章起汇合对比。</text>
+</svg>
+</figure>
 
 *图 0-3　本讲义的结构地图*
 

@@ -6,46 +6,65 @@
 >
 > **一句话概括**：SGLang 把 KV Cache 的**前缀索引**组织成一棵“前缀树”（KV 数据本身仍在显存池中），相同前缀的请求共用树上的节点；如果开启缓存感知调度，还可以优先安排前缀命中更长的请求（默认策略是 FCFS）。
 >
-> **给零基础同学**：不要被“基数树”“引用计数”吓到。本章 4.0 节会用“笔记目录树”类比，把树的匹配、分裂、共享讲清楚。
+> **给零基础同学**：不要被“基数树”“引用计数”吓到。本章 4.0 节会用前缀树结构图，把匹配、分裂、共享讲清楚。
 >
 > **版本与来源**：本章的默认值与源码路径按 **SGLang 0.5.23** 核对（2026-11-25）；参数逐项说明见 [SGLang Server Arguments](https://docs.sglang.io/docs/advanced_features/server_arguments)。
 
 ---
 
-## 4.0 先用“笔记目录树”类比理解 RadixAttention
+## 4.0 RadixAttention 要解决的问题
 
-RadixAttention 要解决的是前缀复用：把多个请求的 token 前缀组织成基数树，相同前缀共用同一段 KV，减少重复 prefill。想象考场里有一本共享的**笔记目录**，按题目的开头组织（图 4-1）：
+多个请求经常共享相同前缀（system prompt、few-shot 示例、多轮对话历史）。如果每个请求都独立 prefill，会重复计算相同的 K/V。RadixAttention 把这些前缀组织成一棵基数树（radix tree）：
 
-```text
-请
-├── 解释什么是
-│   ├── KV Cache
-│   └── PagedAttention
-└── 比较
-    └── vLLM 与 SGLang
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 290" role="img" aria-labelledby="fig-4-1-title fig-4-1-desc">
+<title id="fig-4-1-title">token 前缀的基数树示意</title>
+<desc id="fig-4-1-desc">以「请」为根，两个分支分别是「解释什么是」和「比较」，叶子上是完整的 token 序列。</desc>
+<rect x="40" y="120" width="100" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="90" y="147" fill="var(--dg-green)" font-size="14" text-anchor="middle" font-weight="600">请</text>
+<text x="90" y="108" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">公共前缀</text>
+<rect x="200" y="58" width="150" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="275" y="85" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">解释什么是</text>
+<rect x="200" y="188" width="150" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="275" y="215" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">比较</text>
+<path d="M 140 142 H 170 V 80 H 198" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 178 80 L 198 80" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 198 80 L 191.0 83.0 L 191.0 77.0 Z" fill="var(--dg-line)"/>
+<path d="M 140 142 H 170 V 210 H 198" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 178 210 L 198 210" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 198 210 L 191.0 213.0 L 191.0 207.0 Z" fill="var(--dg-line)"/>
+<rect x="400" y="28" width="150" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="475.0" y="54" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">KV Cache</text>
+<rect x="400" y="88" width="170" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="485.0" y="114" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">PagedAttention</text>
+<rect x="400" y="188" width="190" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="495.0" y="214" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">vLLM 与 SGLang</text>
+<path d="M 350 80 H 375 V 48 H 398" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 383 48 L 398 48" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 48 L 391.0 51.0 L 391.0 45.0 Z" fill="var(--dg-line)"/>
+<path d="M 350 80 H 375 V 108 H 398" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 383 108 L 398 108" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 108 L 391.0 111.0 L 391.0 105.0 Z" fill="var(--dg-line)"/>
+<path d="M 350 210 L 398 208" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 208 L 391.1 211.3 L 390.9 205.3 Z" fill="var(--dg-line)"/>
+<text x="410" y="272" fill="var(--dg-muted)" font-size="12" text-anchor="middle">树上的每条边是一段 token 序列；相同前缀只保留一份 KV，分叉后才各算各的。</text>
+</svg>
+</figure>
 
-*图 4-1　用笔记目录树类比基数树*
+*图 4-1　token 前缀的基数树示意*
 
-“请解释什么是”这段开头被两份笔记共享；“请比较”是另一条分支。RadixAttention 的树也是同样的结构：
+树的根是空前缀；每条边是一段 token 序列；节点对应这段序列在 KV 池中的索引。从根到某个节点的路径拼出一个完整前缀，多个请求匹配到同一路径时，可以复用路径上的 KV。请求算过的前缀会插入树中：运行中先插入已算完的部分，结束后补全整条序列。
 
-- 树的根 = 笔记目录的总入口；
-- 每条边 = 一段 token 序列（不是单个 token），像目录里的一级标题；
-- 节点 = 这段 token 序列在 KV 池中的索引（从根到节点的路径拼出完整前缀）；
-- 子节点 = 在这个前缀之后分叉的不同后缀；
-- 多份卷子可以共享同一条路径上的笔记；
-- 请求算过的前缀会“登记”到目录里：运行中先登记已算完的部分，结束后补全整条序列，供后续请求复用。
-
-| 笔记目录 | RadixAttention |
+| 树结构 | 含义 |
 |---|---|
-| 总入口 | 树的 root |
-| 一级标题 | 一段 token 前缀（如 system prompt） |
-| 子标题 | 分叉后的后缀 |
-| 一条完整目录路径 | 某个请求的完整 token 序列 |
+| 根 | 空前缀 |
+| 边 | 一段 token 序列 |
+| 节点 | 该段 token 在 KV 池中的索引 |
+| 子节点 | 前缀之后的分叉后缀 |
 | 两条路径共享开头 | 两个请求共享 KV |
-| 删除空目录 | 驱逐没有引用的叶子节点 |
+| 删除叶子 | 驱逐没有引用的节点 |
 
-这样，多轮对话、Agent 分支、RAG 共享文档，都可以看成“走同一段笔记目录路径”。Radix Cache 会复用路径上的 KV；如果进一步开启缓存感知调度（如 LPM），调度器还会尽量让“路径相同”的请求一起走，减少重复 prefill。
+多轮对话、Agent 分支、RAG 共享文档，都可以表示成共享前缀的路径。Radix Cache 会复用路径上的 KV；开启缓存感知调度（如 LPM）时，调度器会优先安排前缀命中更长的请求，减少重复 prefill。
 
 ---
 
@@ -163,17 +182,27 @@ C: "You are a helpful assistant. Q: 什么是 RadixAttention?"
 
 可以组织成图 4-2 所示的结构：
 
-```text
-                    root
-                     │
-     "You are a helpful assistant. Q: 什么是 "
-                     │
-              ┌──────┴──────┐
-              │             │
-          "KV Cache?"   "PagedAttention?" ...
-              │
-           [节点 A]
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 300" role="img" aria-labelledby="fig-4-2-title fig-4-2-desc">
+<title id="fig-4-2-title">三个 prompt 共享前缀的基数树</title>
+<desc id="fig-4-2-desc">三个 prompt 都从同一段 system prompt 开始，基数树只保留一份公共前缀的 KV。</desc>
+<rect x="140" y="40" width="540" height="48" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="410" y="70" fill="var(--dg-green)" font-size="13" text-anchor="middle" font-weight="600">You are a helpful assistant. Q: 什么是</text>
+<rect x="100" y="150" width="240" height="44" rx="9" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="220" y="177" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">KV Cache?</text>
+<rect x="480" y="150" width="260" height="44" rx="9" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="610" y="177" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600">PagedAttention?</text>
+<path d="M 410 88 V 120 H 220 V 148" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 220 132 L 220 148" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 220 148 L 217.0 141.0 L 223.0 141.0 Z" fill="var(--dg-line)"/>
+<path d="M 410 88 V 120 H 610 V 148" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 610 132 L 610 148" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 610 148 L 607.0 141.0 L 613.0 141.0 Z" fill="var(--dg-line)"/>
+<rect x="155" y="206" width="130" height="28" rx="14" fill="var(--dg-violet-soft)" stroke="var(--dg-violet)" stroke-width="1.25"/>
+<text x="220" y="225" fill="var(--dg-violet)" font-size="11" text-anchor="middle" font-weight="600">节点 A（命中）</text>
+<text x="410" y="280" fill="var(--dg-muted)" font-size="12" text-anchor="middle">三个 prompt 的公共前缀只保留一份 KV；只有分叉后的部分各自计算。</text>
+</svg>
+</figure>
 
 *图 4-2　三个 prompt 共享前缀的基数树*
 
@@ -201,7 +230,7 @@ TreeNode
 - **lock_ref** 保护正在被请求使用的节点，驱逐时不能动；
 - **last_access_time** 支持 LRU：越久没被访问的叶子越先被驱逐。
 
-> **引用计数的共享笔记类比**：树节点像一份共享笔记，`lock_ref` 是“当前有多少份卷子正在用它”。只要还有卷子在用（>0），就不能把笔记收走；所有卷子都交卷了（=0），才允许清理。这样能保证正在生成的请求不会读到一个被释放的 KV 节点。
+> **lock_ref 的作用**：`lock_ref` 记录当前有多少个运行中的请求引用该节点。`lock_ref > 0` 时节点不能被驱逐；所有引用释放后（`lock_ref = 0`），节点才进入可驱逐状态。这样能保证正在生成的请求不会读到已释放的 KV。
 
 ### 4.3.3 匹配（match_prefix）
 
@@ -238,20 +267,30 @@ def match_prefix(root, token_ids):
 
 关键点是**节点分裂**（图 4-3）：
 
-```text
-匹配前:
-  [ "ABCDEFG" ]  (一个节点)
-       │
-     children
-
-请求前缀: "ABCD"
-匹配后:
-  [ "ABCD" ]  (原节点被分裂)
-       │
-  [ "EFG" ]   (新节点，继承原 value 的后半段)
-       │
-     children
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 250" role="img" aria-labelledby="fig-4-3-title fig-4-3-desc">
+<title id="fig-4-3-title">match_prefix 命中节点内部时的分裂</title>
+<desc id="fig-4-3-desc">请求前缀只匹配节点的一部分时，节点被拆成「命中前缀」和「剩余后缀」。</desc>
+<text x="40" y="26" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">匹配前</text>
+<rect x="50" y="60" width="200" height="44" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="150" y="87" fill="var(--dg-fg)" font-size="13.5" text-anchor="middle" font-weight="600">ABCDEFG</text>
+<text x="150" y="126" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">一个节点（value = ABCDEFG）</text>
+<path d="M 260 110 L 428 110" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 428 110 L 420.0 113.5 L 420.0 106.5 Z" fill="var(--dg-line)"/>
+<text x="335" y="100" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">请求前缀 ABCD</text>
+<text x="430" y="26" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">匹配后</text>
+<rect x="430" y="60" width="200" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="530" y="87" fill="var(--dg-green)" font-size="13.5" text-anchor="middle" font-weight="600">ABCD</text>
+<text x="530" y="126" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">命中前缀</text>
+<rect x="430" y="160" width="200" height="44" rx="9" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="530" y="187" fill="var(--dg-amber)" font-size="13.5" text-anchor="middle" font-weight="600">EFG</text>
+<text x="530" y="226" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">原 value 的后半段</text>
+<path d="M 530 104 L 530 158" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 530 158 L 527.0 151.0 L 533.0 151.0 Z" fill="var(--dg-line)"/>
+<text x="548" y="152" fill="var(--dg-muted)" font-size="11" text-anchor="start">分裂</text>
+<text x="410" y="246" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">KV 仍然有效，不需要重算；只是树节点从一段变成了两段。</text>
+</svg>
+</figure>
 
 *图 4-3　match_prefix 命中节点内部时的分裂*
 
@@ -274,15 +313,32 @@ root
 
 它和原路径共享到 `... 什么是 KV`，但后面不同。匹配时会在 `KV Cache?` 这个节点内部停下，于是分裂（图 4-4）：
 
-```text
-分裂前:
-  [ "You are ... 什么是 KV Cache?" ]
-
-分裂后:
-  [ "You are ... 什么是 KV" ]          ← 共享部分
-        ├── [ " Cache?" ]              ← 原请求的后半段
-        └── [ " 的缓存?" ]             ← 新请求的后缀
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 340" role="img" aria-labelledby="fig-4-4-title fig-4-4-desc">
+<title id="fig-4-4-title">一次「半路分叉」的匹配过程</title>
+<desc id="fig-4-4-desc">两个请求共享到「什么是 KV」为止的前缀，之后分别走「 Cache?」和「 的缓存?」。</desc>
+<text x="40" y="26" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">分裂前</text>
+<rect x="40" y="56" width="480" height="44" rx="9" fill="var(--dg-box)" stroke="var(--dg-line)" stroke-width="1.25"/>
+<text x="280" y="83" fill="var(--dg-fg)" font-size="13" text-anchor="middle" font-weight="600">You are ... 什么是 KV Cache?</text>
+<text x="40" y="140" fill="var(--dg-fg)" font-size="12.5" text-anchor="start" font-weight="600">分裂后</text>
+<rect x="40" y="170" width="320" height="44" rx="9" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="200" y="197" fill="var(--dg-green)" font-size="12.5" text-anchor="middle" font-weight="600">You are ... 什么是 KV</text>
+<text x="200" y="232" fill="var(--dg-muted)" font-size="11" text-anchor="middle">共享前缀</text>
+<rect x="420" y="150" width="180" height="40" rx="8" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="510" y="176" fill="var(--dg-blue)" font-size="12.5" text-anchor="middle" font-weight="600"> Cache?</text>
+<rect x="420" y="230" width="180" height="40" rx="8" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="510" y="256" fill="var(--dg-amber)" font-size="12.5" text-anchor="middle" font-weight="600"> 的缓存?</text>
+<path d="M 360 192 H 390 V 170 H 418" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 170 L 418 170" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 418 170 L 411.0 173.0 L 411.0 167.0 Z" fill="var(--dg-line)"/>
+<path d="M 360 192 H 390 V 250 H 418" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 398 250 L 418 250" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 418 250 L 411.0 253.0 L 411.0 247.0 Z" fill="var(--dg-line)"/>
+<text x="612" y="174" fill="var(--dg-muted)" font-size="11" text-anchor="start">原请求后缀</text>
+<text x="612" y="254" fill="var(--dg-muted)" font-size="11" text-anchor="start">新请求后缀</text>
+<text x="410" y="314" fill="var(--dg-muted)" font-size="12" text-anchor="middle">两条请求在「什么是 KV」之后分叉，各自只计算分叉后的 KV。</text>
+</svg>
+</figure>
 
 *图 4-4　一次“半路分叉”的匹配过程*
 
@@ -379,7 +435,7 @@ def evict(need_tokens):
 
 如果按 FCFS 先跑 B，再跑 A、C，那么 A 和 C 的高命中前缀可能在等待期间被其他请求驱逐；如果先跑 A 和 C，它们只需 prefill 500 和 100 个 token，整体吞吐更高。
 
-> **排卷类比**：考场门口堆着很多卷子，如果按到达顺序随便发，可能同一段开头要反复做很多遍笔记。LPM 相当于“先把开头相同的卷子集中起来一起发”，一次覆盖更多份，效率高。但如果有几类卷子一直大量到达，开头冷门的卷子可能一直排不上——这就是 LPM 的公平性问题。
+> **LPM 的收益与风险**：优先调度前缀命中更长的请求，可以把相同前缀的 prefill 集中复用，提高吞吐；但如果高命中的长请求持续到达，低命中的短请求可能长期得不到调度（饥饿），需要用 aging、配额或预留槽位缓解。
 
 **最长前缀匹配（Longest Prefix Match, LPM）** 的策略就是：优先调度“已匹配前缀最长”的请求，最大化 KV 复用、减少重复计算。
 
@@ -450,12 +506,35 @@ LPM 有一个明显风险：**长前缀请求可能饿死短前缀请求**。如
 
 SGLang 的 **overlap scheduler**（零开销批调度）把第 $i$ 步的 CPU 侧工作与第 $i-1$ 步的 GPU 计算重叠（图 4-5）：
 
-```text
-时间 →
-GPU:   [ forward batch i-1 ]  [ forward batch i ]  [ forward batch i+1 ]
-CPU:        [ schedule i ]        [ schedule i+1 ]      [ schedule i+2 ]
-             [ process i-1 ]       [ process i ]
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 240" role="img" aria-labelledby="fig-4-5-title fig-4-5-desc">
+<title id="fig-4-5-title">overlap scheduler 的 CPU/GPU 重叠</title>
+<desc id="fig-4-5-desc">GPU 执行 forward batch i-1 时，CPU 已经在调度 batch i，并处理 batch i-1 的输出。</desc>
+<path d="M 60 34 L 780 34" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 780 34 L 773.0 37.0 L 773.0 31.0 Z" fill="var(--dg-line)"/>
+<text x="30" y="39" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">时间 →</text>
+<text x="95" y="84" fill="var(--dg-fg)" font-size="12.5" text-anchor="end" font-weight="600">GPU 执行</text>
+<text x="95" y="140" fill="var(--dg-fg)" font-size="12.5" text-anchor="end" font-weight="600">CPU 调度</text>
+<text x="95" y="190" fill="var(--dg-fg)" font-size="12.5" text-anchor="end" font-weight="600">CPU 后处理</text>
+<rect x="110" y="62" width="190" height="40" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="205" y="87" fill="var(--dg-green)" font-size="12" text-anchor="middle" font-weight="600">forward i-1</text>
+<rect x="330" y="62" width="190" height="40" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="425" y="87" fill="var(--dg-green)" font-size="12" text-anchor="middle" font-weight="600">forward i</text>
+<rect x="550" y="62" width="190" height="40" rx="7" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.25"/>
+<text x="645" y="87" fill="var(--dg-green)" font-size="12" text-anchor="middle" font-weight="600">forward i+1</text>
+<rect x="150" y="120" width="120" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="210" y="143" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle" font-weight="600">schedule i</text>
+<rect x="370" y="120" width="120" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="430" y="143" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle" font-weight="600">schedule i+1</text>
+<rect x="590" y="120" width="120" height="36" rx="7" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.25"/>
+<text x="650" y="143" fill="var(--dg-blue)" font-size="11.5" text-anchor="middle" font-weight="600">schedule i+2</text>
+<rect x="310" y="170" width="120" height="36" rx="7" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="370" y="193" fill="var(--dg-amber)" font-size="11.5" text-anchor="middle" font-weight="600">process i-1</text>
+<rect x="530" y="170" width="120" height="36" rx="7" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.25"/>
+<text x="590" y="193" fill="var(--dg-amber)" font-size="11.5" text-anchor="middle" font-weight="600">process i</text>
+<text x="410" y="228" fill="var(--dg-muted)" font-size="12" text-anchor="middle">GPU 计算与 CPU 调度、后处理重叠，减少 GPU 空转；代价是实现更复杂。</text>
+</svg>
+</figure>
 
 *图 4-5　overlap scheduler 的 CPU/GPU 重叠*
 
@@ -622,12 +701,31 @@ MoE 模型的专家分布在不同 GPU 上，token 通过 all-to-all 路由。�
 
 SGLang 支持把 prefill 和 decode 部署到不同实例（图 4-6）：
 
-```text
-┌─────────────┐      KV 传输       ┌─────────────┐
-│ Prefill 实例 │ ─────────────────▶ │ Decode 实例  │
-│ 计算 prompt  │  RDMA/NVLink       │ 逐 token 生成 │
-└─────────────┘                    └─────────────┘
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 240" role="img" aria-labelledby="fig-4-6-title fig-4-6-desc">
+<title id="fig-4-6-title">PD 分离的部署形态</title>
+<desc id="fig-4-6-desc">Prefill 实例计算 prompt 的 KV，通过 RDMA/NVLink 传给 Decode 实例逐 token 生成。</desc>
+<text x="18" y="122" fill="var(--dg-muted)" font-size="11.5" text-anchor="start">请求</text>
+<path d="M 18 130 L 58 130" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 58 130 L 51.0 133.0 L 51.0 127.0 Z" fill="var(--dg-line)"/>
+<rect x="60" y="70" width="270" height="120" rx="12" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.5"/>
+<text x="195" y="104" fill="var(--dg-amber)" font-size="15" text-anchor="middle" font-weight="600">Prefill 实例</text>
+<text x="195" y="130" fill="var(--dg-fg)" font-size="12" text-anchor="middle">计算 prompt 的 KV</text>
+<text x="195" y="154" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">算力密集 · 决定 TTFT</text>
+<rect x="490" y="70" width="270" height="120" rx="12" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.5"/>
+<text x="625" y="104" fill="var(--dg-green)" font-size="15" text-anchor="middle" font-weight="600">Decode 实例</text>
+<text x="625" y="130" fill="var(--dg-fg)" font-size="12" text-anchor="middle">逐 token 生成</text>
+<text x="625" y="154" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">带宽密集 · 决定 TPOT</text>
+<path d="M 330 130 L 488 130" fill="none" stroke="var(--dg-blue)" stroke-width="2.5"/>
+<path d="M 488 130 L 479.0 134.0 L 479.0 126.0 Z" fill="var(--dg-blue)"/>
+<text x="409" y="118" fill="var(--dg-blue)" font-size="12" text-anchor="middle" font-weight="600">KV 传输</text>
+<text x="409" y="150" fill="var(--dg-muted)" font-size="11" text-anchor="middle">RDMA / NVLink</text>
+<path d="M 760 130 L 800 130" fill="none" stroke="var(--dg-line)" stroke-width="1.5"/>
+<path d="M 800 130 L 793.0 133.0 L 793.0 127.0 Z" fill="var(--dg-line)"/>
+<text x="780" y="120" fill="var(--dg-muted)" font-size="10.5" text-anchor="middle">流式返回</text>
+<text x="410" y="220" fill="var(--dg-muted)" font-size="12" text-anchor="middle">Prefill 与 Decode 拆到不同实例，各自按算力/带宽特征独立扩缩容。</text>
+</svg>
+</figure>
 
 *图 4-6　PD 分离的部署形态*
 
@@ -663,13 +761,30 @@ python -m sglang.launch_server --model-path ... \
 
 GPU 显存有限，Radix Cache 只能保留最近使用的前缀。**HiCache** 把缓存分层（图 4-7）：
 
-```text
-GPU HBM（最快，容量最小）
-   ↕ PCIe/NVLink
-CPU DRAM（较大，较快）
-   ↕ 网络/磁盘
-SSD/分布式存储（最大，最慢）
-```
+<figure class="diagram-figure">
+<svg viewBox="0 0 820 320" role="img" aria-labelledby="fig-4-7-title fig-4-7-desc">
+<title id="fig-4-7-title">HiCache 的 GPU/CPU/磁盘分层</title>
+<desc id="fig-4-7-desc">KV 按热度在 GPU HBM、CPU DRAM、SSD/分布式存储之间迁移。</desc>
+<rect x="240" y="40" width="340" height="50" rx="10" fill="var(--dg-green-soft)" stroke="var(--dg-green)" stroke-width="1.4"/>
+<text x="410.0" y="62" fill="var(--dg-green)" font-size="14" text-anchor="middle" font-weight="600">GPU HBM</text>
+<text x="410.0" y="81" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">最快，容量最小</text>
+<rect x="180" y="130" width="460" height="50" rx="10" fill="var(--dg-blue-soft)" stroke="var(--dg-blue)" stroke-width="1.4"/>
+<text x="410.0" y="152" fill="var(--dg-blue)" font-size="14" text-anchor="middle" font-weight="600">CPU DRAM</text>
+<text x="410.0" y="171" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">较大，较快</text>
+<rect x="120" y="220" width="580" height="50" rx="10" fill="var(--dg-amber-soft)" stroke="var(--dg-amber)" stroke-width="1.4"/>
+<text x="410.0" y="242" fill="var(--dg-amber)" font-size="14" text-anchor="middle" font-weight="600">SSD / 分布式存储</text>
+<text x="410.0" y="261" fill="var(--dg-muted)" font-size="11.5" text-anchor="middle">最大，最慢</text>
+<path d="M 410 94 L 410 128" fill="none" stroke="var(--dg-violet)" stroke-width="1.5"/>
+<path d="M 410 128 L 407.0 121.0 L 413.0 121.0 Z" fill="var(--dg-violet)"/>
+<path d="M 410 94 L 413.0 101.0 L 407.0 101.0 Z" fill="var(--dg-violet)"/>
+<text x="422" y="116" fill="var(--dg-muted)" font-size="11" text-anchor="start">PCIe / NVLink</text>
+<path d="M 410 184 L 410 218" fill="none" stroke="var(--dg-violet)" stroke-width="1.5"/>
+<path d="M 410 218 L 407.0 211.0 L 413.0 211.0 Z" fill="var(--dg-violet)"/>
+<path d="M 410 184 L 413.0 191.0 L 407.0 191.0 Z" fill="var(--dg-violet)"/>
+<text x="422" y="206" fill="var(--dg-muted)" font-size="11" text-anchor="start">网络 / 磁盘</text>
+<text x="410" y="300" fill="var(--dg-muted)" font-size="12" text-anchor="middle">越往上越快、越小；HiCache 按访问热度在层间迁移 KV，兼顾命中率与容量。</text>
+</svg>
+</figure>
 
 *图 4-7　HiCache 的 GPU/CPU/磁盘分层*
 
@@ -814,7 +929,7 @@ SGLang 现在主要指 SRT 运行时（serving 引擎）；前端语言是它的
 - **大规模能力**：DP attention、EP/EPLB、PD 分离、HiCache，支撑 DeepSeek 类模型与长会话场景。
 - 优势在前缀密集、Agent/RAG、结构化输出、大规模 MoE；局限在覆盖广度、树开销与公平性。
 
-> **用大白话再说一遍**：SGLang 把 KV 组织成一棵“笔记目录树”。相同前缀的请求走同一段路径，不用重新 prefill；哪份卷子要分叉，就在分叉点把那段笔记拆开。若开启缓存感知调度，还会优先安排“路径更长、命中更多”的请求，像先处理开头相同的卷子。结构化输出则是给模型一张“答题卡模板”，只允许填合法的格子，能确定的部分直接快进。
+> **本章要点**：RadixAttention 用基数树索引 token 前缀，相同前缀共享 KV；树节点保存 KV 池索引，`lock_ref` 防止运行中的节点被驱逐；LPM 通过优先调度高命中前缀提高吞吐，但存在饥饿风险；SGLang 的前端语言与运行时共同支撑结构化输出、大规模 MoE 与 PD 分离。
 
 > **延伸阅读**：SGLang 论文（NeurIPS 2024）、LMSYS 的 RadixAttention 博客、SGLang 文档中的 [HiCache](https://docs.sglang.io/docs/advanced_features/hicache) / PD Disaggregation 章节，以及 `radix_cache.py`、`scheduler.py` 的源码。
 
